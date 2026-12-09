@@ -10,6 +10,7 @@ from typing import Dict, List, Optional
 from PySide6.QtCore import Qt, QTimer, Signal, QObject
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -28,7 +29,9 @@ from PySide6.QtWidgets import (
 from audio_capture import SystemAudioCapture
 from bluetooth_manager import CrusherBluetoothManager, discover_paired_crusher_devices
 from boost_engine import EngineAnalysisFrame, FrequencyBoostEngine
+from i18n import get_strings
 from models import (
+    AppLanguage,
     AutoBassProfile,
     BassControlMode,
     BassEngineConfig,
@@ -224,6 +227,7 @@ class CrusherDesktopWindow(QMainWindow):
         self.voice_engine: Optional[SkullVoiceEngine] = None
 
         self._build_ui()
+        self._apply_language()
         self._refresh_all_controls()
 
         # Start system audio loopback immediately so the live spectrum works right away
@@ -275,6 +279,20 @@ class CrusherDesktopWindow(QMainWindow):
         left.addWidget(self.status_label)
         top.addLayout(left, 1)
 
+        self.lang_combo = QComboBox()
+        self.lang_combo.setStyleSheet(
+            "QComboBox { background-color: #151A23; color: #2997FF; border: 1px solid #232A36; "
+            "border-radius: 8px; padding: 4px 8px; font-weight: bold; font-size: 12px; } "
+            "QComboBox QAbstractItemView { background-color: #10141C; color: #F5F7FA; "
+            "selection-background-color: #1E3A5F; border: 1px solid #232A36; }"
+        )
+        for lang in AppLanguage:
+            self.lang_combo.addItem(lang.value, lang)
+        idx = list(AppLanguage).index(self.config.language)
+        self.lang_combo.setCurrentIndex(idx)
+        self.lang_combo.currentIndexChanged.connect(self._on_language_changed)
+        top.addWidget(self.lang_combo)
+
         self.level_badge = QLabel("Level: 0 / 100")
         self.level_badge.setObjectName("LevelBadge")
         top.addWidget(self.level_badge)
@@ -291,9 +309,9 @@ class CrusherDesktopWindow(QMainWindow):
         self.mac_input.setPlaceholderText("MAC (leer = Auto-Suche 30:E1:AA…)")
         mac_row.addWidget(self.mac_input, 1)
 
-        scan_btn = QPushButton("Suchen")
-        scan_btn.clicked.connect(self._on_scan_clicked)
-        mac_row.addWidget(scan_btn)
+        self.scan_btn = QPushButton("Suchen")
+        self.scan_btn.clicked.connect(self._on_scan_clicked)
+        mac_row.addWidget(self.scan_btn)
         lay.addLayout(mac_row)
 
         btn_row = QHBoxLayout()
@@ -321,9 +339,9 @@ class CrusherDesktopWindow(QMainWindow):
         lay.setSpacing(8)
 
         hdr = QHBoxLayout()
-        t = QLabel("Live-Spektrum & Boost-Kurve")
-        t.setObjectName("SectionTitle")
-        hdr.addWidget(t, 1)
+        self.spectrum_title_lbl = QLabel("Live-Spektrum & Boost-Kurve")
+        self.spectrum_title_lbl.setObjectName("SectionTitle")
+        hdr.addWidget(self.spectrum_title_lbl, 1)
 
         self.edit_boost_btn = QPushButton("Boost")
         self.edit_boost_btn.setObjectName("Chip")
@@ -406,14 +424,14 @@ class CrusherDesktopWindow(QMainWindow):
         lay.setSpacing(10)
 
         hdr = QHBoxLayout()
-        t = QLabel("Modus & Feintuning")
-        t.setObjectName("SectionTitle")
-        hdr.addWidget(t, 1)
+        self.tuning_title_lbl = QLabel("Modus & Feintuning")
+        self.tuning_title_lbl.setObjectName("SectionTitle")
+        hdr.addWidget(self.tuning_title_lbl, 1)
 
-        recal_btn = QPushButton("Neu kalibrieren")
-        recal_btn.setObjectName("Chip")
-        recal_btn.clicked.connect(lambda: self.engine.on_new_song_detected())
-        hdr.addWidget(recal_btn)
+        self.recal_btn = QPushButton("Neu kalibrieren")
+        self.recal_btn.setObjectName("Chip")
+        self.recal_btn.clicked.connect(lambda: self.engine.on_new_song_detected())
+        hdr.addWidget(self.recal_btn)
         lay.addLayout(hdr)
 
         # 3-Way Mode selector
@@ -450,9 +468,9 @@ class CrusherDesktopWindow(QMainWindow):
         tm_lay = QVBoxLayout(self.thr_mode_container)
         tm_lay.setContentsMargins(0, 2, 0, 2)
         tm_lay.setSpacing(5)
-        tm_lbl = QLabel("Threshold-Modus (Auto wechselt je nach Song-Signatur)")
-        tm_lbl.setObjectName("Muted")
-        tm_lay.addWidget(tm_lbl)
+        self.thr_mode_hint_lbl = QLabel("Threshold-Modus (Auto wechselt je nach Song-Signatur)")
+        self.thr_mode_hint_lbl.setObjectName("Muted")
+        tm_lay.addWidget(self.thr_mode_hint_lbl)
         tm_row = QHBoxLayout()
         tm_row.setSpacing(6)
         self.thr_mode_buttons: Dict[ThresholdMode, QPushButton] = {}
@@ -493,7 +511,8 @@ class CrusherDesktopWindow(QMainWindow):
         env_lay.setSpacing(6)
 
         atk_hdr = QHBoxLayout()
-        atk_hdr.addWidget(QLabel("Attack (Ansprechzeit)"), 1)
+        self.atk_title_lbl = QLabel("Attack (Ansprechzeit)")
+        atk_hdr.addWidget(self.atk_title_lbl, 1)
         self.atk_val_lbl = QLabel("25 ms")
         self.atk_val_lbl.setStyleSheet("font-family: Consolas; color: #2997FF; font-weight: bold; background: transparent;")
         atk_hdr.addWidget(self.atk_val_lbl)
@@ -506,7 +525,8 @@ class CrusherDesktopWindow(QMainWindow):
         env_lay.addWidget(self.atk_slider)
 
         rel_hdr = QHBoxLayout()
-        rel_hdr.addWidget(QLabel("Release (Ausklingzeit)"), 1)
+        self.rel_title_lbl = QLabel("Release (Ausklingzeit)")
+        rel_hdr.addWidget(self.rel_title_lbl, 1)
         self.rel_val_lbl = QLabel("180 ms")
         self.rel_val_lbl.setStyleSheet("font-family: Consolas; color: #FF7A00; font-weight: bold; background: transparent;")
         rel_hdr.addWidget(self.rel_val_lbl)
@@ -525,9 +545,9 @@ class CrusherDesktopWindow(QMainWindow):
         w_lay = QVBoxLayout(wheel_box)
         w_lay.setContentsMargins(12, 10, 12, 10)
         w_lay.setSpacing(6)
-        w_title = QLabel("Crusher Bass-Regler (Kopfhörer-Wheel)")
-        w_title.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
-        w_lay.addWidget(w_title)
+        self.wheel_title_lbl = QLabel("Crusher Bass-Regler (Kopfhörer-Wheel)")
+        self.wheel_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        w_lay.addWidget(self.wheel_title_lbl)
 
         self.wheel_hint_lbl = QLabel("")
         self.wheel_hint_lbl.setObjectName("Muted")
@@ -557,15 +577,15 @@ class CrusherDesktopWindow(QMainWindow):
 
         hdr = QHBoxLayout()
         left = QVBoxLayout()
-        t = QLabel("Sprachsteuerung (Ch. 11 Opus)")
-        t.setObjectName("SectionTitle")
+        self.voice_title_lbl = QLabel("Sprachsteuerung (Ch. 11 Opus)")
+        self.voice_title_lbl.setObjectName("SectionTitle")
         self.voice_status_lbl = QLabel(
             "Deaktiviert (100 % offline über Ch. 11)"
             if self.vosk_manager.is_ready()
             else "Offline-Sprachmodell (~45 MB) einmalig laden"
         )
         self.voice_status_lbl.setObjectName("Muted")
-        left.addWidget(t)
+        left.addWidget(self.voice_title_lbl)
         left.addWidget(self.voice_status_lbl)
         hdr.addLayout(left, 1)
 
@@ -588,17 +608,17 @@ class CrusherDesktopWindow(QMainWindow):
         cl = QVBoxLayout(cmd_box)
         cl.setContentsMargins(12, 10, 12, 10)
         cl.setSpacing(4)
-        h1 = QLabel("Direkt (ohne Wakeword)")
-        h1.setStyleSheet("color: #2997FF; font-weight: bold; font-size: 12px; background: transparent;")
-        cl.addWidget(h1)
+        self.voice_h1_lbl = QLabel("Direkt (ohne Wakeword)")
+        self.voice_h1_lbl.setStyleSheet("color: #2997FF; font-weight: bold; font-size: 12px; background: transparent;")
+        cl.addWidget(self.voice_h1_lbl)
         d1 = QLabel("„Pause“ / „Stopp“ • „Weiter“ (setzt pausierte Musik fort) • „Zurück“ • „Lauter“ / „Leiser“")
         d1.setWordWrap(True)
         d1.setObjectName("Muted")
         cl.addWidget(d1)
 
-        h2 = QLabel("Nach „Computer“ + Ding (5 s Fenster)")
-        h2.setStyleSheet("color: #FF7A00; font-weight: bold; font-size: 12px; margin-top: 4px; background: transparent;")
-        cl.addWidget(h2)
+        self.voice_h2_lbl = QLabel("Nach „Computer“ + Ding (5 s Fenster)")
+        self.voice_h2_lbl.setStyleSheet("color: #FF7A00; font-weight: bold; font-size: 12px; margin-top: 4px; background: transparent;")
+        cl.addWidget(self.voice_h2_lbl)
         d2 = QLabel(
             "„Bass aus“ / „Bass an“ • „Full-Auto“ • „Only Subbass“ • „Tiefbass“ • "
             "„Kick-Bass“ • „Kick-Punch“ • „Mid-Bass“ • „Warm“ • „Balanced“ • „Spotify“"
@@ -617,14 +637,14 @@ class CrusherDesktopWindow(QMainWindow):
         lay.setSpacing(8)
 
         hdr = QHBoxLayout()
-        t = QLabel("Presets")
-        t.setObjectName("SectionTitle")
-        hdr.addWidget(t, 1)
+        self.presets_title_lbl = QLabel("Presets")
+        self.presets_title_lbl.setObjectName("SectionTitle")
+        hdr.addWidget(self.presets_title_lbl, 1)
 
-        save_btn = QPushButton("+ Speichern")
-        save_btn.setObjectName("Chip")
-        save_btn.clicked.connect(self._on_save_preset)
-        hdr.addWidget(save_btn)
+        self.save_preset_btn = QPushButton("+ Speichern")
+        self.save_preset_btn.setObjectName("Chip")
+        self.save_preset_btn.clicked.connect(self._on_save_preset)
+        hdr.addWidget(self.save_preset_btn)
         lay.addLayout(hdr)
 
         self.presets_grid = QGridLayout()
@@ -635,6 +655,58 @@ class CrusherDesktopWindow(QMainWindow):
         return card
 
     # ------------------------------------------------------------------ Actions
+    def _on_language_changed(self, index: int) -> None:
+        lang = self.lang_combo.itemData(index)
+        if not isinstance(lang, AppLanguage) or lang == self.config.language:
+            return
+        self.config.language = lang
+        self._apply_config(self.config, preset_id=self.active_preset_id)
+        self._apply_language()
+
+    def _apply_language(self) -> None:
+        s = get_strings(self.config.language)
+        if not self.bt.is_connected:
+            self.status_label.setText(s["status_disconnected"])
+            self.connect_btn.setText(s["btn_connect"])
+        else:
+            self.connect_btn.setText(s["btn_disconnect"])
+        self.mac_input.setPlaceholderText(s["mac_placeholder"])
+        self.scan_btn.setText(s["btn_scan"])
+        self.pause_btn.setText(s["btn_resume"] if self.is_paused else s["btn_pause"])
+        self.spectrum_title_lbl.setText(s["spectrum_title"])
+        self.edit_boost_btn.setText(s["btn_boost"])
+        self.edit_thr_btn.setText(s["btn_threshold"])
+        self.sliders_toggle_btn.setText(s["btn_sliders"])
+        self.tuning_title_lbl.setText(s["tuning_title"])
+        self.recal_btn.setText(s["btn_recalibrate"])
+        self.mode_buttons[BassControlMode.FULL_AUTO].setText(s["mode_full_auto"])
+        self.mode_buttons[BassControlMode.AUTO_THRESHOLD].setText(s["mode_auto_thr"])
+        self.mode_buttons[BassControlMode.MANUAL].setText(s["mode_manual"])
+        self.thr_mode_hint_lbl.setText(s["thr_mode_hint"])
+        self.atk_title_lbl.setText(s["attack_label"])
+        self.rel_title_lbl.setText(s["release_label"])
+        self.wheel_title_lbl.setText(s["wheel_title"])
+        self.wheel_buttons[CrusherWheelAction.CYCLE_AUTO_PROFILES].setText(s["wheel_modes"])
+        self.wheel_buttons[CrusherWheelAction.VOLUME].setText(s["wheel_volume"])
+        self.wheel_buttons[CrusherWheelAction.AUTO_SENSITIVITY].setText(s["wheel_sens"])
+        self.wheel_hint_lbl.setText(
+            s["wheel_manual_hint"]
+            if self.config.control_mode == BassControlMode.MANUAL
+            else s["wheel_auto_hint"]
+        )
+        self.voice_title_lbl.setText(s["voice_title"])
+        if not self.voice_enabled:
+            self.voice_status_lbl.setText(
+                s["voice_disabled"] if self.vosk_manager.is_ready() else s["voice_missing"]
+            )
+            self.voice_toggle_btn.setText(s["voice_enable"])
+        else:
+            self.voice_toggle_btn.setText(s["voice_disable"])
+        self.voice_h1_lbl.setText(s["voice_cat_direct"])
+        self.voice_h2_lbl.setText(s["voice_cat_wake"])
+        self.presets_title_lbl.setText(s["presets_title"])
+        self.save_preset_btn.setText(s["btn_save_preset"])
+
     def _on_scan_clicked(self) -> None:
         self.status_label.setText("Suche gekoppelte Crusher ANC 2…")
         def _scan():
@@ -1032,7 +1104,8 @@ class CrusherDesktopWindow(QMainWindow):
                     self.band_sliders[idx].blockSignals(False)
 
         if self.config.is_auto_threshold_active:
-            self.thr_title_lbl.setText(f"Auto-Sensitivität (Live: {round(frame.effective_threshold_db)} dB)")
+            s = get_strings(self.config.language)
+            self.thr_title_lbl.setText(f"{s['auto_sens_label']} (Live: {round(frame.effective_threshold_db)} dB)")
         if self.config.is_full_auto_active:
             sig = frame.detected_signature_label or "Full-Auto"
             self.full_auto_env_lbl.setText(
@@ -1070,15 +1143,16 @@ class CrusherDesktopWindow(QMainWindow):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
+        s = get_strings(self.config.language)
         self.thr_slider.blockSignals(True)
         if self.config.is_auto_threshold_active:
-            self.thr_title_lbl.setText("Auto-Sensitivität")
+            self.thr_title_lbl.setText(s["auto_sens_label"])
             self.thr_slider.setRange(0, 100)
             pct = int(round(self.config.auto_threshold_sensitivity * 100))
             self.thr_slider.setValue(pct)
             self.thr_val_lbl.setText(f"{pct}%")
         else:
-            self.thr_title_lbl.setText("Threshold (Schwellenwert)")
+            self.thr_title_lbl.setText(s["threshold_label"])
             self.thr_slider.setRange(int(MIN_THRESHOLD_DB), int(MAX_THRESHOLD_DB))
             db = int(round(self.config.threshold_db))
             self.thr_slider.setValue(db)
@@ -1101,9 +1175,7 @@ class CrusherDesktopWindow(QMainWindow):
         is_manual = self.config.control_mode == BassControlMode.MANUAL
         self.wheel_btn_container.setVisible(not is_manual)
         self.wheel_hint_lbl.setText(
-            "Scrollen: Threshold (↑ senkt -2 dB, ↓ erhöht +2 dB)"
-            if is_manual
-            else "Scrollen am Rad steuert (Modi/Presets inkl. TTS-Ansage):"
+            s["wheel_manual_hint"] if is_manual else s["wheel_auto_hint"]
         )
         for act, btn in self.wheel_buttons.items():
             sel = self.config.wheel_action == act

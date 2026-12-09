@@ -11,7 +11,8 @@ from bluetooth_manager import (
     should_send_level,
 )
 from boost_engine import FrequencyBoostEngine
-from models import AutoBassProfile, BassControlMode, BassEngineConfig
+from i18n import get_strings
+from models import AppLanguage, AutoBassProfile, BassControlMode, BassEngineConfig
 from voice_control import VoiceCommandParser
 
 
@@ -103,6 +104,13 @@ class TestDesktopCrusherApp(unittest.TestCase):
             ts += 40.0
             frame = engine.process_pcm(quiet_wave, sr, ts)
         self.assertEqual(frame.detected_signature_label, "Auto EQ → Warm")
+
+    def test_i18n_all_languages_complete(self):
+        base_keys = set(get_strings(AppLanguage.EN).keys())
+        for lang in AppLanguage:
+            strings = get_strings(lang)
+            self.assertEqual(set(strings.keys()), base_keys, f"Key mismatch for {lang}")
+            self.assertTrue(all(v.strip() for v in strings.values()))
 
 
 if __name__ == "__main__":

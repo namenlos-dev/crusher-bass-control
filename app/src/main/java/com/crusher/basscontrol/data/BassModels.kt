@@ -44,6 +44,15 @@ enum class ThresholdMode(val displayName: String) {
 }
 
 @Serializable
+enum class AppLanguage(val shortCode: String, val nativeName: String) {
+    SYSTEM("AUTO", "System"),
+    DE("DE", "Deutsch"),
+    EN("EN", "English"),
+    ES("ES", "Español"),
+    FR("FR", "Français")
+}
+
+@Serializable
 data class FrequencyControlPoint(
     val frequencyHz: Float,
     val boostPercent: Float // 0f..100f
@@ -61,6 +70,7 @@ data class BassEngineConfig(
     val autoProfile: AutoBassProfile = AutoBassProfile.AUTO,
     val thresholdMode: ThresholdMode = ThresholdMode.AUTO,
     val wheelAction: CrusherWheelAction = CrusherWheelAction.AUTO_SENSITIVITY,
+    val language: AppLanguage = AppLanguage.SYSTEM,
     val thresholdDb: Float = -32f,               // Master offset / average: -55 dB .. 0 dB
     val autoThresholdSensitivity: Float = 0.45f, // 0f (more bass triggers) .. 1f (only hardest peaks)
     val attackMs: Float = 25f,                   // 5 ms .. 300 ms

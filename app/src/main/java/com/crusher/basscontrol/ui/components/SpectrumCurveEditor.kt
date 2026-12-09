@@ -70,6 +70,11 @@ fun SpectrumCurveEditorCard(
     signatureLabel: String?,
     onUpdateControlPoint: (index: Int, boostPercent: Float) -> Unit,
     onUpdateThresholdPoint: (index: Int, thresholdDb: Float) -> Unit,
+    title: String = "Live-Spektrum & Boost-Kurve",
+    slidersShowLabel: String = "10-Band",
+    slidersHideLabel: String = "Slider aus",
+    boostTabLabel: String = "Boost-Kurve (%)",
+    thresholdTabLabel: String = "Threshold-Kurve (dB)",
     modifier: Modifier = Modifier
 ) {
     var activePointIndex by remember { mutableIntStateOf(-1) }
@@ -97,7 +102,7 @@ fun SpectrumCurveEditorCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Live-Spektrum & Boost-Kurve",
+                text = title,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -106,7 +111,7 @@ fun SpectrumCurveEditorCard(
 
             TextButton(onClick = { showPrecisionSliders = !showPrecisionSliders }) {
                 Text(
-                    text = if (showPrecisionSliders) "Slider aus" else "10-Band",
+                    text = if (showPrecisionSliders) slidersHideLabel else slidersShowLabel,
                     fontSize = 12.sp,
                     color = CrusherColors.AccentBlue,
                     maxLines = 1,
@@ -126,7 +131,7 @@ fun SpectrumCurveEditorCard(
                     editingThreshold = false
                     activePointIndex = -1
                 },
-                label = { Text("Boost-Kurve (%)", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                label = { Text(boostTabLabel, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                 modifier = Modifier.weight(1f),
                 colors = FilterChipDefaults.filterChipColors(
                     containerColor = CrusherColors.SurfaceElevated,
@@ -147,7 +152,7 @@ fun SpectrumCurveEditorCard(
                     editingThreshold = true
                     activePointIndex = -1
                 },
-                label = { Text("Threshold-Kurve (dB)", fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                label = { Text(thresholdTabLabel, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                 modifier = Modifier.weight(1f),
                 colors = FilterChipDefaults.filterChipColors(
                     containerColor = CrusherColors.SurfaceElevated,

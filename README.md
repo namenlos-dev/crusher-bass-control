@@ -20,6 +20,8 @@ Instead of a static haptic level, **Crusher Bass Control** analyzes the live aud
     - **Auto:** Automatically switches between `Soft`, `Kick`, and `Boost` per song with hysteresis and instant song-change reset.
 - **Physical Crusher Wheel Integration**
   - Tracks headset level baseline to detect wheel direction cleanly: adjusts threshold in Manual mode, or cycles profiles/modes, adjusts volume, or tunes auto-sensitivity in Auto modes.
+- **Multi-Language UI (`System Auto`, `Deutsch`, `English`, `Español`, `Français`)**
+  - Instant in-app language switcher in both Android and Desktop apps (persisted in settings).
 - **Offline Voice Control (RFCOMM Channel 11 — Opus + Vosk)**
   - Decodes the headset's native 16 kHz Opus voice stream (`TOC 0xB8`, 8 × 40-byte frames) completely offline.
   - Direct commands (*Pause, Weiter, Zurück, Lauter, Leiser*) + wakeword **„Computer“** with bell chime and 5-second command window (*Bass an/aus, Auto EQ, Kick-Punch, Tiefbass, Spotify*, etc.).

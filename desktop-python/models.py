@@ -55,6 +55,14 @@ class ThresholdMode(str, Enum):
     SOFT = "Soft"
 
 
+class AppLanguage(str, Enum):
+    SYSTEM = "System"
+    DE = "Deutsch"
+    EN = "English"
+    ES = "Español"
+    FR = "Français"
+
+
 @dataclass
 class FrequencyControlPoint:
     frequency_hz: float
@@ -78,6 +86,7 @@ class BassEngineConfig:
     auto_profile: AutoBassProfile = AutoBassProfile.AUTO
     threshold_mode: ThresholdMode = ThresholdMode.AUTO
     wheel_action: CrusherWheelAction = CrusherWheelAction.AUTO_SENSITIVITY
+    language: AppLanguage = AppLanguage.SYSTEM
     threshold_db: float = -32.0  # Master offset / average threshold (-55..0 dB)
     auto_threshold_sensitivity: float = 0.45
     attack_ms: float = 25.0
@@ -99,6 +108,7 @@ class BassEngineConfig:
             "auto_profile": self.auto_profile.name,
             "threshold_mode": self.threshold_mode.name,
             "wheel_action": self.wheel_action.name,
+            "language": self.language.name,
             "threshold_db": self.threshold_db,
             "auto_threshold_sensitivity": self.auto_threshold_sensitivity,
             "attack_ms": self.attack_ms,
@@ -144,6 +154,11 @@ class BassEngineConfig:
         except KeyError:
             wheel = CrusherWheelAction.AUTO_SENSITIVITY
 
+        try:
+            language = AppLanguage[data.get("language", "SYSTEM")]
+        except KeyError:
+            language = AppLanguage.SYSTEM
+
         return cls(
             control_points=pts,
             threshold_points=thr_pts,
@@ -151,6 +166,7 @@ class BassEngineConfig:
             auto_profile=profile,
             threshold_mode=thr_mode,
             wheel_action=wheel,
+            language=language,
             threshold_db=base_thr,
             auto_threshold_sensitivity=float(data.get("auto_threshold_sensitivity", 0.45)),
             attack_ms=float(data.get("attack_ms", 25.0)),

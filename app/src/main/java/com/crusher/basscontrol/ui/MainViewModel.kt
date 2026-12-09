@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.crusher.basscontrol.CrusherApplication
 import com.crusher.basscontrol.audio.EngineAnalysisFrame
 import com.crusher.basscontrol.bluetooth.BluetoothConnectionState
+import com.crusher.basscontrol.data.AppLanguage
 import com.crusher.basscontrol.data.AutoBassProfile
 import com.crusher.basscontrol.data.BassControlMode
 import com.crusher.basscontrol.data.BassEngineConfig
@@ -199,6 +200,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = _config.value
         if (current.wheelAction == action) return
         applyConfigUpdate(current.copy(wheelAction = action), presetId = null)
+    }
+
+    fun onSelectLanguage(language: AppLanguage) {
+        val current = _config.value
+        if (current.language == language) return
+        applyConfigUpdate(current.copy(language = language), presetId = _activePresetId.value)
     }
 
     fun onSelectThresholdMode(mode: ThresholdMode) {

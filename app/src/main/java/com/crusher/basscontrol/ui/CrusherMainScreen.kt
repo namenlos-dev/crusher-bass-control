@@ -6,6 +6,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +38,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -71,6 +74,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.crusher.basscontrol.bluetooth.BluetoothConnectionState
+import com.crusher.basscontrol.data.AppLanguage
 import com.crusher.basscontrol.data.AutoBassProfile
 import com.crusher.basscontrol.data.BassControlMode
 import com.crusher.basscontrol.data.BassEngineConfig
@@ -90,6 +94,7 @@ fun CrusherMainScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val strings = remember(state.config.language) { AppStrings.forLanguage(state.config.language) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -123,13 +128,16 @@ fun CrusherMainScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Header: Connection status, Connect/Disconnect, Pause/Resume & Live Level Badge
+        // 1. Header: Connection status, Language picker, Connect/Disconnect, Pause/Resume & Live Level Badge
         HeaderCard(
             connectionState = state.connectionState,
             lastSentLevel = state.lastSentLevel,
             isServiceRunning = state.isServiceRunning,
             isPaused = state.isPaused,
             hasAllPermissions = missingPermissions.isEmpty(),
+            selectedLanguage = state.config.language,
+            strings = strings,
+            onSelectLanguage = viewModel::onSelectLanguage,
             onConnect = {
                 if (missingPermissions.isNotEmpty()) {
                     permissionLauncher.launch(missingPermissions.toTypedArray())
@@ -197,7 +205,12 @@ fun CrusherMainScreen(
             isFullAuto = state.config.isFullAutoActive,
             signatureLabel = state.latestFrame.detectedSignatureLabel,
             onUpdateControlPoint = viewModel::onUpdateControlPoint,
-            onUpdateThresholdPoint = viewModel::onUpdateThresholdPoint
+            onUpdateThresholdPoint = viewModel::onUpdateThresholdPoint,
+            title = strings.spectrumTitle,
+            slidersShowLabel = strings.slidersShow,
+            slidersHideLabel = strings.slidersHide,
+            boostTabLabel = strings.boostCurveTab,
+            thresholdTabLabel = strings.thresholdCurveTab
         )
 
         // 3. Mode & Fine-Tuning Controls
@@ -208,6 +221,7 @@ fun CrusherMainScreen(
             liveReleaseMs = state.latestFrame.effectiveReleaseMs,
             signatureLabel = state.latestFrame.detectedSignatureLabel,
             currentTrackTitle = state.currentTrackTitle,
+            strings = strings,
             onSelectMode = viewModel::onSelectControlMode,
             onSelectAutoProfile = viewModel::onSelectAutoProfile,
             onSelectThresholdMode = viewModel::onSelectThresholdMode,
@@ -225,6 +239,7 @@ fun CrusherMainScreen(
             voiceState = state.voiceControlState,
             lastCommand = state.lastVoiceCommand,
             isBluetoothConnected = state.connectionState is BluetoothConnectionState.Connected,
+            strings = strings,
             onToggleVoiceControl = viewModel::onToggleVoiceControl,
             onDownloadModel = { viewModel.onDownloadVoiceModel(autoEnableAfterDownload = true) }
         )
@@ -233,6 +248,7 @@ fun CrusherMainScreen(
         PresetsCard(
             presets = state.presets,
             activePresetId = state.activePresetId,
+            strings = strings,
             onSelectPreset = viewModel::onSelectPreset,
             onDeletePreset = viewModel::onDeleteCustomPreset,
             onAddPresetClick = { showSavePresetDialog = true }
@@ -243,6 +259,7 @@ fun CrusherMainScreen(
 
     if (showSavePresetDialog) {
         SavePresetDialog(
+            strings = strings,
             onDismiss = { showSavePresetDialog = false },
             onConfirm = { name ->
                 viewModel.onSaveCustomPreset(name)
@@ -259,10 +276,14 @@ private fun HeaderCard(
     isServiceRunning: Boolean,
     isPaused: Boolean,
     hasAllPermissions: Boolean,
+    selectedLanguage: AppLanguage,
+    strings: AppStrings,
+    onSelectLanguage: (AppLanguage) -> Unit,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onTogglePause: () -> Unit
 ) {
+    var showLangMenu by remember { mutableStateOf(false) }
     val statusColor by animateColorAsState(
         targetValue = when (connectionState) {
             is BluetoothConnectionState.Connected ->
@@ -312,14 +333,14 @@ private fun HeaderCard(
                     Spacer(modifier = Modifier.width(7.dp))
                     val statusLabel = when (connectionState) {
                         is BluetoothConnectionState.Connected ->
-                            if (isPaused) "Pausiert (${connectionState.macAddress})"
-                            else "Verbunden • ${connectionState.macAddress}"
+                            if (isPaused) "${strings.statusPaused} (${connectionState.macAddress})"
+                            else "${strings.statusConnected} • ${connectionState.macAddress}"
                         is BluetoothConnectionState.Connecting ->
-                            "Verbinde mit ${connectionState.deviceName}…"
+                            "${strings.statusConnecting} ${connectionState.deviceName}…"
                         is BluetoothConnectionState.Error ->
                             connectionState.message
                         BluetoothConnectionState.Disconnected ->
-                            "Getrennt • Bereit für SPP"
+                            strings.statusDisconnected
                     }
                     Text(
                         text = statusLabel,
@@ -331,28 +352,74 @@ private fun HeaderCard(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        if (lastSentLevel > 0) CrusherColors.AccentOrangeSoft
-                        else CrusherColors.SurfaceElevated
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = if (lastSentLevel > 0) CrusherColors.AccentOrange else CrusherColors.Border,
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Level: $lastSentLevel / 100",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = if (lastSentLevel > 0) CrusherColors.AccentOrange else CrusherColors.TextSecondary,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(CrusherColors.SurfaceElevated)
+                            .border(1.dp, CrusherColors.Border, RoundedCornerShape(10.dp))
+                            .clickable { showLangMenu = true }
+                            .padding(horizontal = 9.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = selectedLanguage.shortCode,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = CrusherColors.AccentBlue,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showLangMenu,
+                        onDismissRequest = { showLangMenu = false },
+                        containerColor = CrusherColors.Surface
+                    ) {
+                        AppLanguage.entries.forEach { lang ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "${lang.shortCode}  •  ${lang.nativeName}",
+                                        color = if (lang == selectedLanguage) CrusherColors.AccentBlue else CrusherColors.TextPrimary,
+                                        fontWeight = if (lang == selectedLanguage) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                onClick = {
+                                    showLangMenu = false
+                                    onSelectLanguage(lang)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (lastSentLevel > 0) CrusherColors.AccentOrangeSoft
+                            else CrusherColors.SurfaceElevated
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (lastSentLevel > 0) CrusherColors.AccentOrange else CrusherColors.Border,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = "$lastSentLevel / 100",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (lastSentLevel > 0) CrusherColors.AccentOrange else CrusherColors.TextSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
 
@@ -391,7 +458,7 @@ private fun HeaderCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (hasAllPermissions) "Verbinden" else "Berechtigen & Verbinden",
+                        text = if (hasAllPermissions) strings.btnConnect else strings.btnGrantAndConnect,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -412,7 +479,7 @@ private fun HeaderCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Trennen", color = CrusherColors.AccentOrange)
+                    Text(strings.btnDisconnect, color = CrusherColors.AccentOrange)
                 }
 
                 Button(
@@ -430,7 +497,7 @@ private fun HeaderCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (isPaused) "Fortsetzen" else "Pausieren")
+                    Text(if (isPaused) strings.btnResume else strings.btnPause)
                 }
             }
         }
@@ -445,6 +512,7 @@ private fun FineTuningCard(
     liveReleaseMs: Float,
     signatureLabel: String?,
     currentTrackTitle: String?,
+    strings: AppStrings,
     onSelectMode: (BassControlMode) -> Unit,
     onSelectAutoProfile: (AutoBassProfile) -> Unit,
     onSelectThresholdMode: (ThresholdMode) -> Unit,
@@ -471,20 +539,18 @@ private fun FineTuningCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Modus & Feintuning",
+                    text = strings.modeCardTitle,
                     style = MaterialTheme.typography.titleMedium
                 )
                 val subtitle = when (config.controlMode) {
                     BassControlMode.FULL_AUTO -> buildString {
-                        append("Full-Auto: passt 10-Band, THR & Envelope pro Song an")
+                        append(strings.modeSubtitleFullAuto)
                         if (!currentTrackTitle.isNullOrBlank()) {
                             append(" • $currentTrackTitle")
                         }
                     }
-                    BassControlMode.AUTO_THRESHOLD ->
-                        "Auto-Threshold: eigener 10-Band EQ + Auto-Schwellenwert"
-                    BassControlMode.MANUAL ->
-                        "Manuell: volle Kontrolle (-55 dB bis 0 dB)"
+                    BassControlMode.AUTO_THRESHOLD -> strings.modeSubtitleAutoThr
+                    BassControlMode.MANUAL -> strings.modeSubtitleManual
                 }
                 Text(
                     text = subtitle,
@@ -499,22 +565,22 @@ private fun FineTuningCard(
                 IconButton(onClick = onRecalibrateSong) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Song neu kalibrieren",
+                        contentDescription = strings.recalibrateDesc,
                         tint = CrusherColors.AccentBlue
                     )
                 }
             }
         }
 
-        // 3-Way Mode Selector: Full-Auto | Auto-THR | Manuell
+        // 3-Way Mode Selector: Full-Auto | Auto-THR | Manual
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val modes = listOf(
-                BassControlMode.FULL_AUTO to "Full-Auto",
-                BassControlMode.AUTO_THRESHOLD to "Auto-THR",
-                BassControlMode.MANUAL to "Manuell"
+                BassControlMode.FULL_AUTO to strings.modeFullAuto,
+                BassControlMode.AUTO_THRESHOLD to strings.modeAutoThr,
+                BassControlMode.MANUAL to strings.modeManual
             )
             modes.forEach { (mode, label) ->
                 val selected = config.controlMode == mode
@@ -589,7 +655,7 @@ private fun FineTuningCard(
             // 4-Way Threshold Mode Selector: Auto | Boost | Kick | Soft
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Threshold-Modus (Auto wechselt je nach Song-Signatur)",
+                    text = strings.thresholdModeHint,
                     style = MaterialTheme.typography.labelSmall,
                     color = CrusherColors.TextSecondary,
                     maxLines = 1,
@@ -640,7 +706,7 @@ private fun FineTuningCard(
 
             val sensPercent = (config.autoThresholdSensitivity * 100f).roundToInt()
             TuningSliderRow(
-                label = "Auto-Sensitivität (Live: ${liveAutoThresholdDb.roundToInt()} dB)",
+                label = "${strings.autoSensitivityLabel} (Live: ${liveAutoThresholdDb.roundToInt()} dB)",
                 valueText = "$sensPercent%",
                 value = config.autoThresholdSensitivity,
                 valueRange = 0f..1f,
@@ -649,7 +715,7 @@ private fun FineTuningCard(
             )
         } else {
             TuningSliderRow(
-                label = "Threshold (Schwellenwert)",
+                label = strings.thresholdSliderLabel,
                 valueText = "${config.thresholdDb.roundToInt()} dB",
                 value = config.thresholdDb,
                 valueRange = BassEngineConfig.MIN_THRESHOLD_DB..BassEngineConfig.MAX_THRESHOLD_DB,
@@ -669,7 +735,7 @@ private fun FineTuningCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = signatureLabel ?: "Song-Signatur aktiv",
+                    text = signatureLabel ?: strings.songSignatureActive,
                     style = MaterialTheme.typography.labelMedium,
                     color = CrusherColors.AccentBlue,
                     maxLines = 1,
@@ -686,7 +752,7 @@ private fun FineTuningCard(
             }
         } else {
             TuningSliderRow(
-                label = "Attack (Ansprechzeit)",
+                label = strings.attackSliderLabel,
                 valueText = "${config.attackMs.roundToInt()} ms",
                 value = config.attackMs,
                 valueRange = BassEngineConfig.MIN_ATTACK_MS..BassEngineConfig.MAX_ATTACK_MS,
@@ -695,7 +761,7 @@ private fun FineTuningCard(
             )
 
             TuningSliderRow(
-                label = "Release (Ausklingzeit)",
+                label = strings.releaseSliderLabel,
                 valueText = "${config.releaseMs.roundToInt()} ms",
                 value = config.releaseMs,
                 valueRange = BassEngineConfig.MIN_RELEASE_MS..BassEngineConfig.MAX_RELEASE_MS,
@@ -715,20 +781,20 @@ private fun FineTuningCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Crusher Bass-Regler (Pause for better results)",
+                text = strings.wheelCardTitle,
                 style = MaterialTheme.typography.labelMedium,
                 color = CrusherColors.TextPrimary
             )
 
             if (config.controlMode == BassControlMode.MANUAL) {
                 Text(
-                    text = "Scrollen: Threshold (↑ senkt -2 dB, ↓ erhöht +2 dB)",
+                    text = strings.wheelManualHint,
                     style = MaterialTheme.typography.labelSmall,
                     color = CrusherColors.AccentOrange
                 )
             } else {
                 Text(
-                    text = "Scrollen am Rad steuert (bei Modi/Presets inkl. Musik-Dimmen + Ansage):",
+                    text = strings.wheelAutoHint,
                     style = MaterialTheme.typography.labelSmall,
                     color = CrusherColors.TextSecondary,
                     maxLines = 1,
@@ -745,7 +811,7 @@ private fun FineTuningCard(
                             onClick = { onSelectWheelAction(action) },
                             label = {
                                 Text(
-                                    text = action.displayName,
+                                    text = strings.wheelActionLabel(action),
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     softWrap = false,
@@ -834,6 +900,7 @@ private fun VoiceControlCard(
     voiceState: VoiceControlState,
     lastCommand: String?,
     isBluetoothConnected: Boolean,
+    strings: AppStrings,
     onToggleVoiceControl: (Boolean) -> Unit,
     onDownloadModel: () -> Unit
 ) {
@@ -874,30 +941,29 @@ private fun VoiceControlCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Sprachsteuerung (Ch. 11 Opus)",
+                        text = strings.voiceCardTitle,
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     val statusText = when (voiceState) {
-                        VoiceControlState.ModelMissing -> "Offline-Sprachmodell (~45 MB) einmalig laden"
+                        VoiceControlState.ModelMissing -> strings.voiceModelMissing
                         is VoiceControlState.DownloadingModel ->
-                            "Lade Sprachmodell… ${(voiceState.progress * 100f).roundToInt()}%"
-                        VoiceControlState.Starting -> "Starte Channel 11 & Opus-Decoder…"
-                        VoiceControlState.ListeningForWakeWord ->
-                            "Aktiv • Sage „Computer“ oder Direktbefehl"
+                            "${strings.voiceDownloading} ${(voiceState.progress * 100f).roundToInt()}%"
+                        VoiceControlState.Starting -> strings.voiceStarting
+                        VoiceControlState.ListeningForWakeWord -> strings.voiceListeningWake
                         is VoiceControlState.ListeningForCommand ->
                             if (voiceState.liveTranscript.isNotBlank()) {
-                                "Höre: „${voiceState.liveTranscript}“"
+                                "${strings.voiceListeningCmd} „${voiceState.liveTranscript}“"
                             } else {
-                                "Pling! Warte 5 s auf Befehl…"
+                                strings.voiceWaitingCmd
                             }
                         is VoiceControlState.CommandExecuted ->
-                            "Ausgeführt: ${voiceState.commandLabel}"
+                            "${strings.voiceExecuted} ${voiceState.commandLabel}"
                         is VoiceControlState.Error -> voiceState.message
                         VoiceControlState.Disabled ->
-                            if (enabled && !isBluetoothConnected) "Wartet auf Bluetooth-Verbindung…"
-                            else "Deaktiviert (100 % offline über Ch. 11)"
+                            if (enabled && !isBluetoothConnected) strings.voiceWaitingBt
+                            else strings.voiceDisabled
                     }
                     Text(
                         text = statusText,
@@ -950,7 +1016,7 @@ private fun VoiceControlCard(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Deutsches Offline-Modell laden (~45 MB)", color = CrusherColors.AccentBlue)
+                Text(strings.voiceDownloadBtn, color = CrusherColors.AccentBlue)
             }
         }
 
@@ -961,7 +1027,7 @@ private fun VoiceControlCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (!lastCommand.isNullOrBlank()) "Letzter Befehl: $lastCommand" else "Alle Sprachbefehle",
+                text = if (!lastCommand.isNullOrBlank()) "${strings.voiceLastCmdPrefix} $lastCommand" else strings.voiceAllCommands,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (!lastCommand.isNullOrBlank()) CrusherColors.AccentOrange else CrusherColors.TextSecondary,
                 maxLines = 1,
@@ -970,7 +1036,7 @@ private fun VoiceControlCard(
             )
             TextButton(onClick = { showCommandList = !showCommandList }) {
                 Text(
-                    text = if (showCommandList) "Ausblenden" else "Anzeigen",
+                    text = if (showCommandList) strings.btnHide else strings.btnShow,
                     fontSize = 12.sp,
                     color = CrusherColors.AccentBlue
                 )
@@ -988,7 +1054,7 @@ private fun VoiceControlCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 CommandCategoryBlock(
-                    title = "Direkt (ohne Wakeword)",
+                    title = strings.voiceCatDirect,
                     accent = CrusherColors.AccentBlue,
                     entries = listOf(
                         "„Pause“ / „Stopp“" to "Musik pausieren",
@@ -999,7 +1065,7 @@ private fun VoiceControlCard(
                 )
 
                 CommandCategoryBlock(
-                    title = "Nach „Computer“ + Pling (5 s Fenster)",
+                    title = strings.voiceCatWake,
                     accent = CrusherColors.AccentOrange,
                     entries = listOf(
                         "„Bass aus“ / „Bass an“" to "Crusher Haptik pausieren / fortsetzen",
@@ -1060,6 +1126,7 @@ private fun CommandCategoryBlock(
 private fun PresetsCard(
     presets: List<BassPreset>,
     activePresetId: String?,
+    strings: AppStrings,
     onSelectPreset: (BassPreset) -> Unit,
     onDeletePreset: (BassPreset) -> Unit,
     onAddPresetClick: () -> Unit
@@ -1078,18 +1145,18 @@ private fun PresetsCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Presets",
+                text = strings.presetsTitle,
                 style = MaterialTheme.typography.titleMedium
             )
             TextButton(onClick = onAddPresetClick) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
-                    contentDescription = "Preset speichern",
+                    contentDescription = strings.btnSave,
                     tint = CrusherColors.AccentBlue,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Speichern", color = CrusherColors.AccentBlue, fontSize = 13.sp)
+                Text(strings.btnSave, color = CrusherColors.AccentBlue, fontSize = 13.sp)
             }
         }
 
@@ -1120,7 +1187,7 @@ private fun PresetsCard(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Preset löschen",
+                                    contentDescription = strings.deletePresetDesc,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -1146,6 +1213,7 @@ private fun PresetsCard(
 
 @Composable
 private fun SavePresetDialog(
+    strings: AppStrings,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
@@ -1154,13 +1222,13 @@ private fun SavePresetDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CrusherColors.Surface,
-        title = { Text("Neues Preset speichern", color = CrusherColors.TextPrimary) },
+        title = { Text(strings.savePresetDialogTitle, color = CrusherColors.TextPrimary) },
         text = {
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("Preset-Name") },
-                placeholder = { Text("z. B. Deep Techno") },
+                label = { Text(strings.presetNameLabel) },
+                placeholder = { Text(strings.presetNamePlaceholder) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -1174,12 +1242,12 @@ private fun SavePresetDialog(
                     contentColor = Color.Black
                 )
             ) {
-                Text("Speichern", fontWeight = FontWeight.SemiBold)
+                Text(strings.btnSave, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Abbrechen", color = CrusherColors.TextSecondary)
+                Text(strings.btnCancel, color = CrusherColors.TextSecondary)
             }
         }
     )
