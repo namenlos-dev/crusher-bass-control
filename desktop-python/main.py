@@ -708,6 +708,8 @@ class CrusherDesktopWindow(QMainWindow):
             self.voice_toggle_btn.setText(s["voice_enable"])
         else:
             self.voice_toggle_btn.setText(s["voice_disable"])
+            if not self.bt.is_connected:
+                self.voice_status_lbl.setText(s["voice_waiting_bt"])
         self.voice_h1_lbl.setText(s["voice_cat_direct"])
         self.voice_d1_lbl.setText(s["voice_cat_direct_desc"])
         self.voice_h2_lbl.setText(s["voice_cat_wake"])
@@ -716,13 +718,14 @@ class CrusherDesktopWindow(QMainWindow):
         self.save_preset_btn.setText(s["btn_save_preset"])
 
     def _on_scan_clicked(self) -> None:
-        self.status_label.setText("Suche gekoppelte Crusher ANC 2…")
+        s = get_strings(self.config.language)
+        self.status_label.setText(s["status_scanning"])
         def _scan():
             found = discover_paired_crusher_devices()
             if found:
                 self.signals.bt_state.emit("found", f"{found[0].name}|{found[0].mac}")
             else:
-                self.signals.bt_state.emit("error", "Keine Crusher ANC 2 gefunden (MAC manuell eingeben)")
+                self.signals.bt_state.emit("error", s["status_not_found"])
         threading.Thread(target=_scan, daemon=True).start()
 
     def _on_connect_toggle(self) -> None:
@@ -838,7 +841,8 @@ class CrusherDesktopWindow(QMainWindow):
         self._commit_config()
 
     def _on_save_preset(self) -> None:
-        name, ok = QInputDialog.getText(self, "Preset speichern", "Preset-Name:")
+        s = get_strings(self.config.language)
+        name, ok = QInputDialog.getText(self, s["save_preset_title"], s["save_preset_prompt"])
         if ok and name.strip():
             saved = self.storage.add_custom_preset(name.strip(), self.config)
             self.active_preset_id = saved.id
@@ -881,10 +885,11 @@ class CrusherDesktopWindow(QMainWindow):
         self._start_voice_pipeline()
 
     def _start_voice_pipeline(self) -> None:
+        s = get_strings(self.config.language)
         self.voice_enabled = True
-        self.voice_toggle_btn.setText("Deaktivieren")
+        self.voice_toggle_btn.setText(s["voice_disable"])
         if not self.bt.is_connected:
-            self.voice_status_lbl.setText("Wartet auf Bluetooth-Verbindung…")
+            self.voice_status_lbl.setText(s["voice_waiting_bt"])
             return
 
         def _boot():
@@ -921,8 +926,9 @@ class CrusherDesktopWindow(QMainWindow):
         threading.Thread(target=_boot, daemon=True).start()
 
     def _stop_voice_pipeline(self) -> None:
+        s = get_strings(self.config.language)
         self.voice_enabled = False
-        self.voice_toggle_btn.setText("Aktivieren")
+        self.voice_toggle_btn.setText(s["voice_enable"])
         self.bt.stop_voice_stream()
         if self.voice_engine:
             self.voice_engine.release()
@@ -930,7 +936,7 @@ class CrusherDesktopWindow(QMainWindow):
         if self.opus_decoder:
             self.opus_decoder.release()
             self.opus_decoder = None
-        self.voice_status_lbl.setText("Deaktiviert (100 % offline über Ch. 11)")
+        self.voice_status_lbl.setText(s["voice_disabled"])
 
     def _on_voice_wake_word(self) -> None:
         self.media.pause_for_wake_word()
@@ -994,20 +1000,28 @@ class CrusherDesktopWindow(QMainWindow):
             self.bt.enqueue_level(frame.target_level)
 
     def _on_bt_state(self, status: str, detail: str) -> None:
+        s = get_strings(self.config.language)
         if status == "found":
             name, mac = detail.split("|", 1)
             self.mac_input.setText(mac)
             self.storage.save_last_mac(mac)
-            self.status_label.setText(f"Gefunden: {name} ({mac})")
+            self.status_label.setText(f"{s['status_found']} {name} ({mac})")
             return
 
-        self.status_label.setText(detail)
         if status == "connected":
-            self.connect_btn.setText("Trennen")
+            mac = self.bt._connected_mac or detail
+            self.status_label.setText(f"{s['status_connected']} • {mac}")
+            self.connect_btn.setText(s["btn_disconnect"])
             if self.voice_enabled:
                 self._start_voice_pipeline()
-        elif status in ("disconnected", "error"):
-            self.connect_btn.setText("Verbinden")
+        elif status == "connecting":
+            self.status_label.setText(s["status_connecting"])
+        elif status == "disconnected":
+            self.status_label.setText(s["status_disconnected"])
+            self.connect_btn.setText(s["btn_connect"])
+        elif status == "error":
+            self.status_label.setText(detail)
+            self.connect_btn.setText(s["btn_connect"])
 
     def _on_level_sent(self, level: int) -> None:
         self.level_badge.setText(f"Level: {level} / 100")
@@ -1061,8 +1075,9 @@ class CrusherDesktopWindow(QMainWindow):
         self.audio_err_label.show()
 
     def _on_voice_download_progress(self, progress: float) -> None:
+        s = get_strings(self.config.language)
         self.voice_dl_bar.setValue(int(progress * 100))
-        self.voice_status_lbl.setText(f"Lade Sprachmodell… {int(progress * 100)}%")
+        self.voice_status_lbl.setText(f"{s['voice_downloading']} {int(progress * 100)}%")
 
     def _on_voice_status(self, kind: str, msg: str) -> None:
         if kind == "model_ready":

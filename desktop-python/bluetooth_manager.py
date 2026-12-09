@@ -434,7 +434,14 @@ class CrusherBluetoothManager:
                 self.send_raw_sync("AT.CRUSHER?\r\n")
                 self._suppress_wheel_until_s = time.monotonic() + 0.25
 
-                self._emit_state("connected", f"Verbunden • {target_mac}")
+                if self._stop_event.is_set() or self._sock is None:
+                    self._emit_state(
+                        "error",
+                        "RFCOMM Ch. 9 aborted by headset (disconnect phone app / Skull-iQ first)",
+                    )
+                    return False
+
+                self._emit_state("connected", target_mac)
                 return True
             except Exception as exc:
                 logger.error("Bluetooth RFCOMM connect failed: %s", exc)
@@ -523,9 +530,12 @@ class CrusherBluetoothManager:
                     pass
             self._stop_event.set()
             self._close_sockets()
+            if self._reader_thread is not None and self._reader_thread is not threading.current_thread():
+                self._reader_thread.join(timeout=0.5)
+                self._reader_thread = None
             if self.on_level_sent:
                 self.on_level_sent(0)
-            self._emit_state("disconnected", "Getrennt • Bereit für SPP")
+            self._emit_state("disconnected", "Disconnected")
 
     def _close_sockets(self) -> None:
         if self._voice_sock is not None:
