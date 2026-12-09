@@ -1,0 +1,109 @@
+"""Unit tests for the Python Desktop Crusher Bass Control engine, protocol, and voice parser."""
+
+import math
+import unittest
+
+import numpy as np
+
+from bluetooth_manager import (
+    matches_crusher_device,
+    parse_crusher_level_percent,
+    should_send_level,
+)
+from boost_engine import FrequencyBoostEngine
+from models import AutoBassProfile, BassControlMode, BassEngineConfig
+from voice_control import VoiceCommandParser
+
+
+class TestDesktopCrusherApp(unittest.TestCase):
+    def test_protocol_matching_and_level_parsing(self):
+        self.assertTrue(matches_crusher_device("Crusher ANC 2", "AA:BB:CC:DD:EE:FF"))
+        self.assertTrue(matches_crusher_device("Headset", "30:E1:AA:11:22:33"))
+        self.assertFalse(matches_crusher_device("Other", "11:22:33:44:55:66"))
+
+        self.assertEqual(parse_crusher_level_percent("level: 10/10"), 100)
+        self.assertEqual(parse_crusher_level_percent("level: 6/10"), 60)
+        self.assertEqual(parse_crusher_level_percent("level: 42"), 42)
+        self.assertIsNone(parse_crusher_level_percent("OK"))
+
+        self.assertFalse(should_send_level(50, 10, 1.03, 1.00))
+        self.assertFalse(should_send_level(52, 50, 1.10, 1.00))
+        self.assertTrue(should_send_level(53, 50, 1.06, 1.00))
+        self.assertTrue(should_send_level(0, 2, 1.06, 1.00))
+        self.assertFalse(should_send_level(0, 0, 1.06, 1.00))
+
+    def test_boost_engine_10_band_and_full_auto(self):
+        cfg = BassEngineConfig(control_mode=BassControlMode.MANUAL, threshold_db=-35.0, attack_ms=20.0, release_ms=150.0)
+        engine = FrequencyBoostEngine(cfg)
+
+        # Silence stays 0
+        sr = 48_000
+        silence = np.zeros(2048, dtype=np.float32)
+        frame = engine.process_pcm(silence, sr, 100.0)
+        self.assertEqual(frame.target_level, 0)
+        self.assertEqual(len(frame.effective_control_points), 10)
+
+        # Pure 45 Hz sine wave triggers strong bass output
+        t = np.arange(2048, dtype=np.float32) / sr
+        sine_45 = (0.9 * np.sin(2.0 * math.pi * 45.0 * t)).astype(np.float32)
+        hit = engine.process_pcm(sine_45, sr, 150.0)
+        self.assertGreater(hit.target_level, 40)
+
+        # Full-Auto adapts to 10 bands
+        engine.update_config(BassEngineConfig(control_mode=BassControlMode.FULL_AUTO, auto_profile=AutoBassProfile.ONLY_SUBBASS))
+        ts = 200.0
+        last = hit
+        for _ in range(30):
+            ts += 40.0
+            last = engine.process_pcm(sine_45, sr, ts)
+        self.assertEqual(len(last.effective_control_points), 10)
+        self.assertGreater(last.effective_control_points[1].boost_percent, last.effective_control_points[8].boost_percent + 40.0)
+
+    def test_voice_parser_direct_and_wake_word(self):
+        self.assertTrue(VoiceCommandParser.contains_wake_word("computer weiter"))
+        self.assertEqual(VoiceCommandParser.parse_direct_command("pause").kind, "media_pause")
+        self.assertEqual(VoiceCommandParser.parse_direct_command("weiter").kind, "media_next")
+        self.assertEqual(VoiceCommandParser.parse_direct_command("lauter").kind, "volume_up")
+        self.assertIsNone(VoiceCommandParser.parse_direct_command("kick punch"))
+        self.assertEqual(VoiceCommandParser.parse_command("kick punsch").profile, AutoBassProfile.KICK_PUNCH)
+        self.assertEqual(VoiceCommandParser.parse_command("auto eq").profile, AutoBassProfile.AUTO)
+
+    def test_full_auto_eq_switches_presets_by_song_signature(self):
+        sr = 48_000
+        t = np.arange(2048, dtype=np.float32) / sr
+
+        # 1. Deep 32 Hz sub-bass track -> Auto EQ selects Only Subbass or Tiefbass
+        engine = FrequencyBoostEngine(
+            BassEngineConfig(control_mode=BassControlMode.FULL_AUTO, auto_profile=AutoBassProfile.AUTO)
+        )
+        sub_wave = (0.85 * np.sin(2.0 * math.pi * 32.0 * t)).astype(np.float32)
+        ts = 100.0
+        frame = engine.process_pcm(sub_wave, sr, ts)
+        for _ in range(30):
+            ts += 40.0
+            frame = engine.process_pcm(sub_wave, sr, ts)
+        self.assertIn("Auto EQ → ", frame.detected_signature_label or "")
+        self.assertTrue(
+            frame.detected_signature_label in ("Auto EQ → Only Subbass", "Auto EQ → Tiefbass"),
+            f"Unexpected sub-bass Auto EQ label: {frame.detected_signature_label}",
+        )
+
+        # 2. Song change to upper/mid-bass 125 Hz track -> Auto EQ selects Mid-Bass
+        engine.on_new_song_detected()
+        mid_wave = (0.75 * np.sin(2.0 * math.pi * 125.0 * t)).astype(np.float32)
+        for _ in range(30):
+            ts += 40.0
+            frame = engine.process_pcm(mid_wave, sr, ts)
+        self.assertEqual(frame.detected_signature_label, "Auto EQ → Mid-Bass")
+
+        # 3. Song change to quiet calm acoustic track -> Auto EQ selects Warm
+        engine.on_new_song_detected()
+        quiet_wave = (0.04 * np.sin(2.0 * math.pi * 65.0 * t)).astype(np.float32)
+        for _ in range(30):
+            ts += 40.0
+            frame = engine.process_pcm(quiet_wave, sr, ts)
+        self.assertEqual(frame.detected_signature_label, "Auto EQ → Warm")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,11 @@
+* text=auto
+
+# Keep Unix scripts strictly LF so they run cleanly on Linux & macOS
+*.sh text eol=lf
+*.command text eol=lf
+*.desktop text eol=lf
+gradlew text eol=lf
+
+# Keep Windows scripts strictly CRLF
+*.bat text eol=crlf
+*.vbs text eol=crlf

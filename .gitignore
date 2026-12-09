@@ -1,0 +1,28 @@
+# Android / Gradle
+.gradle/
+.kotlin/
+.idea/
+build/
+app/build/
+local.properties
+*.iml
+*.apk
+*.aab
+*.ap_
+*.keystore
+*.jks
+captures/
+
+# Python Desktop
+desktop-python/.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+desktop-python/vosk-model*/
+desktop-python/CrusherBassControl.desktop
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/

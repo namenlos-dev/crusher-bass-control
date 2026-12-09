@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Crusher Bass Control</string>
+    <string name="notification_channel_name">Crusher Haptik-Steuerung</string>
+    <string name="notification_channel_description">Echtzeit-Bassanalyse und Bluetooth-Verbindung zu den Skullcandy Crusher ANC 2</string>
+</resources>

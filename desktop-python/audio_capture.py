@@ -1,0 +1,166 @@
+"""Cross-platform system audio loopback capture (Windows WASAPI Loopback / Linux PipeWire-Pulse monitor)."""
+
+from __future__ import annotations
+
+import logging
+import sys
+import threading
+import time
+from typing import Callable, Optional
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+
+class SystemAudioCapture:
+    """Captures real-time system playback audio (Spotify, YouTube, Games) on Windows & Linux."""
+
+    def __init__(
+        self,
+        on_pcm_frame: Callable[[np.ndarray, int, float], None],
+        on_error: Optional[Callable[[str], None]] = None,
+        fft_size: int = 2048,
+    ) -> None:
+        self.on_pcm_frame = on_pcm_frame
+        self.on_error = on_error
+        self.fft_size = fft_size
+
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._running = False
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._stop_event.clear()
+        self._running = True
+        target = self._run_windows_wasapi if sys.platform == "win32" else self._run_linux_loopback
+        self._thread = threading.Thread(target=target, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._running = False
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+            self._thread = None
+
+    def _run_windows_wasapi(self) -> None:
+        try:
+            import pyaudiowpatch as pyaudio  # type: ignore
+        except ImportError:
+            # Fallback to sounddevice default input if pyaudiowpatch isn't installed
+            self._run_linux_loopback()
+            return
+
+        pa = None
+        stream = None
+        try:
+            pa = pyaudio.PyAudio()
+            wasapi_info = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
+            default_speakers = pa.get_device_info_by_index(wasapi_info["defaultOutputDevice"])
+
+            if not default_speakers.get("isLoopbackDevice", False):
+                for loopback in pa.get_loopback_device_info_generator():
+                    if default_speakers["name"] in loopback["name"]:
+                        default_speakers = loopback
+                        break
+
+            sample_rate = int(default_speakers["defaultSampleRate"])
+            channels = max(1, int(default_speakers["maxInputChannels"]))
+            hop = 1024
+            ring = np.zeros(self.fft_size, dtype=np.float32)
+
+            stream = pa.open(
+                format=pyaudio.paFloat32,
+                channels=channels,
+                rate=sample_rate,
+                input=True,
+                input_device_index=int(default_speakers["index"]),
+                frames_per_buffer=hop,
+            )
+
+            logger.info("Windows WASAPI Loopback started: %s (%d Hz, %d ch)", default_speakers["name"], sample_rate, channels)
+            while not self._stop_event.is_set():
+                raw = stream.read(hop, exception_on_overflow=False)
+                samples = np.frombuffer(raw, dtype=np.float32)
+                if channels > 1:
+                    samples = samples.reshape(-1, channels).mean(axis=1)
+                ring = np.roll(ring, -len(samples))
+                ring[-len(samples) :] = samples
+                self.on_pcm_frame(ring.copy(), sample_rate, time.monotonic() * 1000.0)
+        except Exception as exc:
+            logger.error("Windows WASAPI loopback error: %s", exc)
+            if self.on_error:
+                self.on_error(f"Audio-Loopback Fehler: {exc}")
+        finally:
+            self._running = False
+            if stream is not None:
+                try:
+                    stream.stop_stream()
+                    stream.close()
+                except Exception:
+                    pass
+            if pa is not None:
+                try:
+                    pa.terminate()
+                except Exception:
+                    pass
+
+    def _run_linux_loopback(self) -> None:
+        try:
+            import sounddevice as sd  # type: ignore
+        except ImportError:
+            self._running = False
+            if self.on_error:
+                self.on_error("sounddevice nicht installiert (pip install sounddevice)")
+            return
+
+        try:
+            # Prefer PulseAudio/PipeWire monitor device on Linux
+            device_index = None
+            devices = sd.query_devices()
+            for idx, dev in enumerate(devices):
+                name = str(dev.get("name", "")).lower()
+                if dev.get("max_input_channels", 0) > 0 and ("monitor" in name or "pipewire" in name or "pulse" in name):
+                    device_index = idx
+                    if "monitor" in name:
+                        break
+
+            dev_info = sd.query_devices(device_index, "input") if device_index is not None else sd.query_devices(kind="input")
+            sample_rate = int(dev_info["default_samplerate"])
+            channels = min(2, max(1, int(dev_info["max_input_channels"])))
+            hop = 1024
+            ring = np.zeros(self.fft_size, dtype=np.float32)
+
+            def callback(indata, frames, time_info, status):
+                nonlocal ring
+                if self._stop_event.is_set():
+                    return
+                mono = indata.mean(axis=1) if indata.ndim > 1 else indata.flatten()
+                ring = np.roll(ring, -len(mono))
+                ring[-len(mono) :] = mono
+                self.on_pcm_frame(ring.copy(), sample_rate, time.monotonic() * 1000.0)
+
+            with sd.InputStream(
+                device=device_index,
+                channels=channels,
+                samplerate=sample_rate,
+                blocksize=hop,
+                dtype="float32",
+                callback=callback,
+            ):
+                logger.info("Audio capture started: %s (%d Hz)", dev_info["name"], sample_rate)
+                while not self._stop_event.is_set():
+                    time.sleep(0.05)
+        except Exception as exc:
+            logger.error("Linux/sounddevice audio capture error: %s", exc)
+            if self.on_error:
+                self.on_error(f"Audio-Capture Fehler: {exc}")
+        finally:
+            self._running = False

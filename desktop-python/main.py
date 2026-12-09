@@ -1,0 +1,1148 @@
+"""Crusher Bass Control Desktop (Windows & Linux) — Main PySide6 Application."""
+
+from __future__ import annotations
+
+import logging
+import sys
+import threading
+from typing import Dict, List, Optional
+
+from PySide6.QtCore import Qt, QTimer, Signal, QObject
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from audio_capture import SystemAudioCapture
+from bluetooth_manager import CrusherBluetoothManager, discover_paired_crusher_devices
+from boost_engine import EngineAnalysisFrame, FrequencyBoostEngine
+from models import (
+    AutoBassProfile,
+    BassControlMode,
+    BassEngineConfig,
+    BassPreset,
+    CrusherWheelAction,
+    DEFAULT_CONTROL_FREQUENCIES_HZ,
+    FrequencyControlPoint,
+    MAX_ATTACK_MS,
+    MAX_RELEASE_MS,
+    MAX_THRESHOLD_DB,
+    MIN_ATTACK_MS,
+    MIN_RELEASE_MS,
+    MIN_THRESHOLD_DB,
+    PresetStorage,
+    ThresholdMode,
+)
+from spectrum_widget import SpectrumCurveCanvas
+from system_media import DesktopTtsSpeaker, SystemMediaController, play_wake_ding
+from voice_control import OpusFrameDecoder, SkullVoiceEngine, VoiceCommand, VoskModelManager
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+STYLESHEET = """
+QWidget {
+    background-color: #000000;
+    color: #F5F7FA;
+    font-family: "Segoe UI", "Inter", sans-serif;
+    font-size: 13px;
+}
+QFrame#Card {
+    background-color: #0C0F14;
+    border: 1px solid #222936;
+    border-radius: 16px;
+}
+QFrame#InnerBox {
+    background-color: #06080C;
+    border: 1px solid #222936;
+    border-radius: 10px;
+}
+QLabel#Title {
+    font-size: 19px;
+    font-weight: bold;
+    color: #F5F7FA;
+    background: transparent;
+}
+QLabel#SectionTitle {
+    font-size: 15px;
+    font-weight: 600;
+    color: #F5F7FA;
+    background: transparent;
+}
+QLabel#Muted {
+    color: #98A4B5;
+    font-size: 12px;
+    background: transparent;
+}
+QLabel#LevelBadge {
+    background-color: #151A23;
+    border: 1px solid #222936;
+    border-radius: 10px;
+    padding: 6px 12px;
+    font-family: "Consolas", monospace;
+    font-weight: bold;
+    color: #FF7A00;
+}
+QLineEdit {
+    background-color: #151A23;
+    border: 1px solid #222936;
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: #F5F7FA;
+    font-family: "Consolas", monospace;
+}
+QPushButton {
+    background-color: #151A23;
+    border: 1px solid #222936;
+    border-radius: 10px;
+    padding: 7px 12px;
+    color: #F5F7FA;
+    font-weight: 600;
+}
+QPushButton:hover {
+    border-color: #2997FF;
+}
+QPushButton#PrimaryOrange {
+    background-color: #FF7A00;
+    border: none;
+    color: #000000;
+}
+QPushButton#PrimaryOrange:hover {
+    background-color: #FF902B;
+}
+QPushButton#Chip {
+    background-color: #151A23;
+    border: 1px solid #222936;
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 12px;
+    color: #98A4B5;
+}
+QPushButton#Chip[selectedOrange="true"] {
+    background-color: rgba(255, 122, 0, 50);
+    border: 1px solid #FF7A00;
+    color: #FFFFFF;
+}
+QPushButton#Chip[selectedBlue="true"] {
+    background-color: rgba(41, 151, 255, 50);
+    border: 1px solid #2997FF;
+    color: #FFFFFF;
+}
+QProgressBar {
+    background-color: #151A23;
+    border: none;
+    border-radius: 3px;
+    height: 6px;
+}
+QProgressBar::chunk {
+    background-color: #FF7A00;
+    border-radius: 3px;
+}
+QProgressBar#BlueBar::chunk {
+    background-color: #2997FF;
+}
+QSlider::groove:horizontal {
+    height: 5px;
+    background: #222936;
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal {
+    background: #FF7A00;
+    border-radius: 2px;
+}
+QSlider::handle:horizontal {
+    background: #FF7A00;
+    width: 14px;
+    height: 14px;
+    margin: -5px 0;
+    border-radius: 7px;
+}
+QSlider#BlueSlider::sub-page:horizontal, QSlider#BlueSlider::handle:horizontal {
+    background: #2997FF;
+}
+"""
+
+
+class AppSignals(QObject):
+    bt_state = Signal(str, str)
+    level_sent = Signal(int)
+    wheel_scroll = Signal(int)
+    audio_error = Signal(str)
+    voice_status = Signal(str, str)
+    voice_download_progress = Signal(float)
+    voice_command = Signal(object)
+
+
+class CrusherDesktopWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("Crusher Bass Control — Desktop (Windows/Linux)")
+        self.resize(560, 880)
+
+        self.storage = PresetStorage()
+        self.config: BassEngineConfig = self.storage.load_active_config()
+        self.active_preset_id: Optional[str] = self.storage.load_active_preset_id()
+        self.is_paused = False
+        self.latest_frame: Optional[EngineAnalysisFrame] = None
+        self.voice_enabled = False
+        self.last_voice_cmd: str = ""
+
+        self.signals = AppSignals()
+        self.signals.bt_state.connect(self._on_bt_state)
+        self.signals.level_sent.connect(self._on_level_sent)
+        self.signals.wheel_scroll.connect(self._on_wheel_scroll)
+        self.signals.audio_error.connect(self._on_audio_error)
+        self.signals.voice_status.connect(self._on_voice_status)
+        self.signals.voice_download_progress.connect(self._on_voice_download_progress)
+        self.signals.voice_command.connect(self._on_voice_command)
+
+        self.engine = FrequencyBoostEngine(self.config)
+        self.bt = CrusherBluetoothManager(
+            on_state_changed=lambda s, d: self.signals.bt_state.emit(s, d),
+            on_level_sent=lambda lvl: self.signals.level_sent.emit(lvl),
+            on_wheel_scroll=lambda d: self.signals.wheel_scroll.emit(d),
+        )
+        self.audio = SystemAudioCapture(
+            on_pcm_frame=self._on_audio_pcm,
+            on_error=lambda msg: self.signals.audio_error.emit(msg),
+        )
+        self.media = SystemMediaController()
+        self.tts = DesktopTtsSpeaker()
+        self.vosk_manager = VoskModelManager()
+        self.opus_decoder: Optional[OpusFrameDecoder] = None
+        self.voice_engine: Optional[SkullVoiceEngine] = None
+
+        self._build_ui()
+        self._refresh_all_controls()
+
+        # Start system audio loopback immediately so the live spectrum works right away
+        self.audio.start()
+
+        # 30 FPS UI timer to repaint spectrum & readouts smoothly without blocking audio thread
+        self._ui_timer = QTimer(self)
+        self._ui_timer.timeout.connect(self._tick_ui)
+        self._ui_timer.start(33)
+
+    # ------------------------------------------------------------------ UI setup
+    def _build_ui(self) -> None:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        self.setCentralWidget(scroll)
+
+        root = QWidget()
+        scroll.setWidget(root)
+        main_layout = QVBoxLayout(root)
+        main_layout.setContentsMargins(16, 14, 16, 20)
+        main_layout.setSpacing(14)
+
+        main_layout.addWidget(self._build_header_card())
+        main_layout.addWidget(self._build_spectrum_card())
+        main_layout.addWidget(self._build_tuning_card())
+        main_layout.addWidget(self._build_voice_card())
+        main_layout.addWidget(self._build_presets_card())
+        main_layout.addStretch()
+
+    def _card(self) -> QFrame:
+        f = QFrame()
+        f.setObjectName("Card")
+        return f
+
+    def _build_header_card(self) -> QFrame:
+        card = self._card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        top = QHBoxLayout()
+        left = QVBoxLayout()
+        title = QLabel("Crusher ANC 2")
+        title.setObjectName("Title")
+        self.status_label = QLabel("Getrennt • Bereit für SPP")
+        self.status_label.setObjectName("Muted")
+        left.addWidget(title)
+        left.addWidget(self.status_label)
+        top.addLayout(left, 1)
+
+        self.level_badge = QLabel("Level: 0 / 100")
+        self.level_badge.setObjectName("LevelBadge")
+        top.addWidget(self.level_badge)
+        lay.addLayout(top)
+
+        self.level_bar = QProgressBar()
+        self.level_bar.setRange(0, 100)
+        self.level_bar.setValue(0)
+        self.level_bar.setTextVisible(False)
+        lay.addWidget(self.level_bar)
+
+        mac_row = QHBoxLayout()
+        self.mac_input = QLineEdit(self.storage.load_last_mac())
+        self.mac_input.setPlaceholderText("MAC (leer = Auto-Suche 30:E1:AA…)")
+        mac_row.addWidget(self.mac_input, 1)
+
+        scan_btn = QPushButton("Suchen")
+        scan_btn.clicked.connect(self._on_scan_clicked)
+        mac_row.addWidget(scan_btn)
+        lay.addLayout(mac_row)
+
+        btn_row = QHBoxLayout()
+        self.connect_btn = QPushButton("Verbinden")
+        self.connect_btn.setObjectName("PrimaryOrange")
+        self.connect_btn.clicked.connect(self._on_connect_toggle)
+        btn_row.addWidget(self.connect_btn, 1)
+
+        self.pause_btn = QPushButton("Pausieren")
+        self.pause_btn.clicked.connect(self._on_pause_toggle)
+        btn_row.addWidget(self.pause_btn, 1)
+        lay.addLayout(btn_row)
+
+        self.audio_err_label = QLabel("")
+        self.audio_err_label.setStyleSheet("color: #FF902B; background: transparent;")
+        self.audio_err_label.hide()
+        lay.addWidget(self.audio_err_label)
+
+        return card
+
+    def _build_spectrum_card(self) -> QFrame:
+        card = self._card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(14, 14, 14, 14)
+        lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        t = QLabel("Live-Spektrum & Boost-Kurve")
+        t.setObjectName("SectionTitle")
+        hdr.addWidget(t, 1)
+
+        self.edit_boost_btn = QPushButton("Boost")
+        self.edit_boost_btn.setObjectName("Chip")
+        self.edit_boost_btn.clicked.connect(lambda: self._set_canvas_edit_target("boost"))
+        hdr.addWidget(self.edit_boost_btn)
+
+        self.edit_thr_btn = QPushButton("Threshold")
+        self.edit_thr_btn.setObjectName("Chip")
+        self.edit_thr_btn.clicked.connect(lambda: self._set_canvas_edit_target("threshold"))
+        hdr.addWidget(self.edit_thr_btn)
+
+        self.sliders_toggle_btn = QPushButton("10-Band Slider")
+        self.sliders_toggle_btn.setObjectName("Chip")
+        self.sliders_toggle_btn.clicked.connect(self._toggle_eq_sliders)
+        hdr.addWidget(self.sliders_toggle_btn)
+        lay.addLayout(hdr)
+
+        self._canvas_edit_target = "boost"
+        self.canvas = SpectrumCurveCanvas(
+            on_boost_point_changed=self._on_curve_point_dragged,
+            on_threshold_point_changed=self._on_threshold_point_dragged,
+        )
+        lay.addWidget(self.canvas)
+
+        # 2x5 readout grid for 10 bands
+        grid = QGridLayout()
+        grid.setSpacing(5)
+        self.band_value_labels: List[QLabel] = []
+        for idx, hz in enumerate(DEFAULT_CONTROL_FREQUENCIES_HZ):
+            cell = QFrame()
+            cell.setStyleSheet("background-color: #151A23; border-radius: 8px;")
+            cl = QVBoxLayout(cell)
+            cl.setContentsMargins(4, 4, 4, 4)
+            cl.setSpacing(1)
+            f_lbl = QLabel(f"{int(hz)}Hz")
+            f_lbl.setAlignment(Qt.AlignCenter)
+            f_lbl.setStyleSheet("color: #98A4B5; font-size: 11px; font-family: Consolas; background: transparent;")
+            v_lbl = QLabel("65%")
+            v_lbl.setAlignment(Qt.AlignCenter)
+            v_lbl.setStyleSheet("color: #F5F7FA; font-size: 12px; font-weight: bold; font-family: Consolas; background: transparent;")
+            cl.addWidget(f_lbl)
+            cl.addWidget(v_lbl)
+            self.band_value_labels.append(v_lbl)
+            grid.addWidget(cell, idx // 5, idx % 5)
+        lay.addLayout(grid)
+
+        # Optional 10-band fine sliders
+        self.eq_sliders_container = QWidget()
+        eq_lay = QVBoxLayout(self.eq_sliders_container)
+        eq_lay.setContentsMargins(0, 6, 0, 0)
+        eq_lay.setSpacing(4)
+        self.band_sliders: List[QSlider] = []
+        self.band_slider_readouts: List[QLabel] = []
+        for idx, hz in enumerate(DEFAULT_CONTROL_FREQUENCIES_HZ):
+            row = QHBoxLayout()
+            lbl = QLabel(f"{int(hz):3d} Hz")
+            lbl.setStyleSheet("font-family: Consolas; color: #98A4B5; background: transparent;")
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(0, 100)
+            sl.valueChanged.connect(lambda val, i=idx: self._on_eq_slider_changed(i, float(val)))
+            val_lbl = QLabel("65%")
+            val_lbl.setFixedWidth(38)
+            val_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            val_lbl.setStyleSheet("font-family: Consolas; font-weight: bold; background: transparent;")
+            row.addWidget(lbl)
+            row.addWidget(sl, 1)
+            row.addWidget(val_lbl)
+            eq_lay.addLayout(row)
+            self.band_sliders.append(sl)
+            self.band_slider_readouts.append(val_lbl)
+        self.eq_sliders_container.hide()
+        lay.addWidget(self.eq_sliders_container)
+
+        return card
+
+    def _build_tuning_card(self) -> QFrame:
+        card = self._card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        hdr = QHBoxLayout()
+        t = QLabel("Modus & Feintuning")
+        t.setObjectName("SectionTitle")
+        hdr.addWidget(t, 1)
+
+        recal_btn = QPushButton("Neu kalibrieren")
+        recal_btn.setObjectName("Chip")
+        recal_btn.clicked.connect(lambda: self.engine.on_new_song_detected())
+        hdr.addWidget(recal_btn)
+        lay.addLayout(hdr)
+
+        # 3-Way Mode selector
+        mode_row = QHBoxLayout()
+        self.mode_buttons: Dict[BassControlMode, QPushButton] = {}
+        for mode, label in (
+            (BassControlMode.FULL_AUTO, "Full-Auto"),
+            (BassControlMode.AUTO_THRESHOLD, "Auto-THR"),
+            (BassControlMode.MANUAL, "Manuell"),
+        ):
+            btn = QPushButton(label)
+            btn.setObjectName("Chip")
+            btn.clicked.connect(lambda _=False, m=mode: self._select_mode(m))
+            mode_row.addWidget(btn, 1)
+            self.mode_buttons[mode] = btn
+        lay.addLayout(mode_row)
+
+        # 7 Full-Auto Profile buttons (2 rows)
+        self.profile_container = QWidget()
+        p_grid = QGridLayout(self.profile_container)
+        p_grid.setContentsMargins(0, 0, 0, 0)
+        p_grid.setSpacing(6)
+        self.profile_buttons: Dict[AutoBassProfile, QPushButton] = {}
+        for i, prof in enumerate(AutoBassProfile):
+            btn = QPushButton(prof.value)
+            btn.setObjectName("Chip")
+            btn.clicked.connect(lambda _=False, p=prof: self._select_auto_profile(p))
+            p_grid.addWidget(btn, i // 4, i % 4)
+            self.profile_buttons[prof] = btn
+        lay.addWidget(self.profile_container)
+
+        # Threshold Mode Selector: Auto | Boost | Kick | Soft
+        self.thr_mode_container = QWidget()
+        tm_lay = QVBoxLayout(self.thr_mode_container)
+        tm_lay.setContentsMargins(0, 2, 0, 2)
+        tm_lay.setSpacing(5)
+        tm_lbl = QLabel("Threshold-Modus (Auto wechselt je nach Song-Signatur)")
+        tm_lbl.setObjectName("Muted")
+        tm_lay.addWidget(tm_lbl)
+        tm_row = QHBoxLayout()
+        tm_row.setSpacing(6)
+        self.thr_mode_buttons: Dict[ThresholdMode, QPushButton] = {}
+        for tm in ThresholdMode:
+            b = QPushButton(tm.value)
+            b.setObjectName("Chip")
+            b.clicked.connect(lambda _=False, m=tm: self._select_threshold_mode(m))
+            tm_row.addWidget(b, 1)
+            self.thr_mode_buttons[tm] = b
+        tm_lay.addLayout(tm_row)
+        lay.addWidget(self.thr_mode_container)
+
+        # Threshold / Auto-Sensitivity slider
+        thr_hdr = QHBoxLayout()
+        self.thr_title_lbl = QLabel("Auto-Sensitivität")
+        self.thr_val_lbl = QLabel("45%")
+        self.thr_val_lbl.setStyleSheet("font-family: Consolas; color: #FF7A00; font-weight: bold; background: transparent;")
+        thr_hdr.addWidget(self.thr_title_lbl, 1)
+        thr_hdr.addWidget(self.thr_val_lbl)
+        lay.addLayout(thr_hdr)
+
+        self.thr_slider = QSlider(Qt.Horizontal)
+        self.thr_slider.valueChanged.connect(self._on_thr_slider_changed)
+        lay.addWidget(self.thr_slider)
+
+        # Full-Auto live ATK/REL status bar
+        self.full_auto_env_lbl = QLabel("ATK 22 ms • REL 180 ms")
+        self.full_auto_env_lbl.setStyleSheet(
+            "background-color: #151A23; border-radius: 8px; padding: 7px 10px; "
+            "font-family: Consolas; color: #2997FF;"
+        )
+        lay.addWidget(self.full_auto_env_lbl)
+
+        # Manual Attack / Release sliders
+        self.env_sliders_container = QWidget()
+        env_lay = QVBoxLayout(self.env_sliders_container)
+        env_lay.setContentsMargins(0, 0, 0, 0)
+        env_lay.setSpacing(6)
+
+        atk_hdr = QHBoxLayout()
+        atk_hdr.addWidget(QLabel("Attack (Ansprechzeit)"), 1)
+        self.atk_val_lbl = QLabel("25 ms")
+        self.atk_val_lbl.setStyleSheet("font-family: Consolas; color: #2997FF; font-weight: bold; background: transparent;")
+        atk_hdr.addWidget(self.atk_val_lbl)
+        env_lay.addLayout(atk_hdr)
+
+        self.atk_slider = QSlider(Qt.Horizontal)
+        self.atk_slider.setObjectName("BlueSlider")
+        self.atk_slider.setRange(int(MIN_ATTACK_MS), int(MAX_ATTACK_MS))
+        self.atk_slider.valueChanged.connect(self._on_attack_changed)
+        env_lay.addWidget(self.atk_slider)
+
+        rel_hdr = QHBoxLayout()
+        rel_hdr.addWidget(QLabel("Release (Ausklingzeit)"), 1)
+        self.rel_val_lbl = QLabel("180 ms")
+        self.rel_val_lbl.setStyleSheet("font-family: Consolas; color: #FF7A00; font-weight: bold; background: transparent;")
+        rel_hdr.addWidget(self.rel_val_lbl)
+        env_lay.addLayout(rel_hdr)
+
+        self.rel_slider = QSlider(Qt.Horizontal)
+        self.rel_slider.setRange(int(MIN_RELEASE_MS), int(MAX_RELEASE_MS))
+        self.rel_slider.valueChanged.connect(self._on_release_changed)
+        env_lay.addWidget(self.rel_slider)
+
+        lay.addWidget(self.env_sliders_container)
+
+        # Crusher Bass Wheel assignment box
+        wheel_box = QFrame()
+        wheel_box.setObjectName("InnerBox")
+        w_lay = QVBoxLayout(wheel_box)
+        w_lay.setContentsMargins(12, 10, 12, 10)
+        w_lay.setSpacing(6)
+        w_title = QLabel("Crusher Bass-Regler (Kopfhörer-Wheel)")
+        w_title.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        w_lay.addWidget(w_title)
+
+        self.wheel_hint_lbl = QLabel("")
+        self.wheel_hint_lbl.setObjectName("Muted")
+        w_lay.addWidget(self.wheel_hint_lbl)
+
+        self.wheel_btn_container = QWidget()
+        wb_row = QHBoxLayout(self.wheel_btn_container)
+        wb_row.setContentsMargins(0, 0, 0, 0)
+        wb_row.setSpacing(6)
+        self.wheel_buttons: Dict[CrusherWheelAction, QPushButton] = {}
+        for act in CrusherWheelAction:
+            b = QPushButton(act.value)
+            b.setObjectName("Chip")
+            b.clicked.connect(lambda _=False, a=act: self._select_wheel_action(a))
+            wb_row.addWidget(b, 1)
+            self.wheel_buttons[act] = b
+        w_lay.addWidget(self.wheel_btn_container)
+        lay.addWidget(wheel_box)
+
+        return card
+
+    def _build_voice_card(self) -> QFrame:
+        card = self._card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        left = QVBoxLayout()
+        t = QLabel("Sprachsteuerung (Ch. 11 Opus)")
+        t.setObjectName("SectionTitle")
+        self.voice_status_lbl = QLabel(
+            "Deaktiviert (100 % offline über Ch. 11)"
+            if self.vosk_manager.is_ready()
+            else "Offline-Sprachmodell (~45 MB) einmalig laden"
+        )
+        self.voice_status_lbl.setObjectName("Muted")
+        left.addWidget(t)
+        left.addWidget(self.voice_status_lbl)
+        hdr.addLayout(left, 1)
+
+        self.voice_toggle_btn = QPushButton("Aktivieren")
+        self.voice_toggle_btn.setObjectName("Chip")
+        self.voice_toggle_btn.clicked.connect(self._on_voice_toggle)
+        hdr.addWidget(self.voice_toggle_btn)
+        lay.addLayout(hdr)
+
+        self.voice_dl_bar = QProgressBar()
+        self.voice_dl_bar.setObjectName("BlueBar")
+        self.voice_dl_bar.setRange(0, 100)
+        self.voice_dl_bar.setTextVisible(False)
+        self.voice_dl_bar.hide()
+        lay.addWidget(self.voice_dl_bar)
+
+        # Command list
+        cmd_box = QFrame()
+        cmd_box.setObjectName("InnerBox")
+        cl = QVBoxLayout(cmd_box)
+        cl.setContentsMargins(12, 10, 12, 10)
+        cl.setSpacing(4)
+        h1 = QLabel("Direkt (ohne Wakeword)")
+        h1.setStyleSheet("color: #2997FF; font-weight: bold; font-size: 12px; background: transparent;")
+        cl.addWidget(h1)
+        d1 = QLabel("„Pause“ / „Stopp“ • „Weiter“ (setzt pausierte Musik fort) • „Zurück“ • „Lauter“ / „Leiser“")
+        d1.setWordWrap(True)
+        d1.setObjectName("Muted")
+        cl.addWidget(d1)
+
+        h2 = QLabel("Nach „Computer“ + Ding (5 s Fenster)")
+        h2.setStyleSheet("color: #FF7A00; font-weight: bold; font-size: 12px; margin-top: 4px; background: transparent;")
+        cl.addWidget(h2)
+        d2 = QLabel(
+            "„Bass aus“ / „Bass an“ • „Full-Auto“ • „Only Subbass“ • „Tiefbass“ • "
+            "„Kick-Bass“ • „Kick-Punch“ • „Mid-Bass“ • „Warm“ • „Balanced“ • „Spotify“"
+        )
+        d2.setWordWrap(True)
+        d2.setObjectName("Muted")
+        cl.addWidget(d2)
+        lay.addWidget(cmd_box)
+
+        return card
+
+    def _build_presets_card(self) -> QFrame:
+        card = self._card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        t = QLabel("Presets")
+        t.setObjectName("SectionTitle")
+        hdr.addWidget(t, 1)
+
+        save_btn = QPushButton("+ Speichern")
+        save_btn.setObjectName("Chip")
+        save_btn.clicked.connect(self._on_save_preset)
+        hdr.addWidget(save_btn)
+        lay.addLayout(hdr)
+
+        self.presets_grid = QGridLayout()
+        self.presets_grid.setSpacing(6)
+        lay.addLayout(self.presets_grid)
+        self._rebuild_preset_buttons()
+
+        return card
+
+    # ------------------------------------------------------------------ Actions
+    def _on_scan_clicked(self) -> None:
+        self.status_label.setText("Suche gekoppelte Crusher ANC 2…")
+        def _scan():
+            found = discover_paired_crusher_devices()
+            if found:
+                self.signals.bt_state.emit("found", f"{found[0].name}|{found[0].mac}")
+            else:
+                self.signals.bt_state.emit("error", "Keine Crusher ANC 2 gefunden (MAC manuell eingeben)")
+        threading.Thread(target=_scan, daemon=True).start()
+
+    def _on_connect_toggle(self) -> None:
+        if self.bt.is_connected:
+            threading.Thread(target=self.bt.disconnect, daemon=True).start()
+            return
+        mac = self.mac_input.text().strip()
+        if mac:
+            self.storage.save_last_mac(mac)
+        threading.Thread(target=self.bt.connect, args=(mac or None,), daemon=True).start()
+
+    def _on_pause_toggle(self) -> None:
+        self.is_paused = not self.is_paused
+        if self.is_paused:
+            self.engine.reset_envelope()
+            self.bt.send_zero_level()
+            self.pause_btn.setText("Fortsetzen")
+        else:
+            self.pause_btn.setText("Pausieren")
+
+    def _toggle_eq_sliders(self) -> None:
+        vis = not self.eq_sliders_container.isVisible()
+        self.eq_sliders_container.setVisible(vis)
+        self.sliders_toggle_btn.setText("10-Band aus" if vis else "10-Band Slider")
+
+    def _set_canvas_edit_target(self, target: str) -> None:
+        self._canvas_edit_target = "threshold" if target == "threshold" else "boost"
+        self.canvas.set_edit_target(self._canvas_edit_target)
+        self._refresh_all_controls()
+
+    def _on_curve_point_dragged(self, idx: int, boost: float) -> None:
+        if self.config.is_full_auto_active and self.latest_frame is not None:
+            pts = [FrequencyControlPoint(p.frequency_hz, p.boost_percent) for p in self.latest_frame.effective_control_points]
+            self.config.control_mode = BassControlMode.AUTO_THRESHOLD
+        else:
+            pts = list(self.config.control_points)
+        if 0 <= idx < len(pts):
+            pts[idx] = FrequencyControlPoint(pts[idx].frequency_hz, boost)
+            self.config.control_points = pts
+            self.active_preset_id = None
+            self._commit_config()
+
+    def _on_threshold_point_dragged(self, idx: int, thr_db: float) -> None:
+        if self.config.is_auto_threshold_active and self.latest_frame is not None:
+            pts = [FrequencyControlPoint(p.frequency_hz, p.boost_percent) for p in self.latest_frame.effective_threshold_points]
+            self.config.control_mode = BassControlMode.MANUAL
+        else:
+            pts = list(self.config.threshold_points)
+        if 0 <= idx < len(pts):
+            clamped = max(MIN_THRESHOLD_DB, min(MAX_THRESHOLD_DB, thr_db))
+            pts[idx] = FrequencyControlPoint(pts[idx].frequency_hz, clamped)
+            self.config.threshold_points = pts
+            self.config.threshold_db = sum(p.boost_percent for p in pts) / len(pts)
+            self.active_preset_id = None
+            self._commit_config()
+
+    def _on_eq_slider_changed(self, idx: int, boost: float) -> None:
+        if self.sender() is not None and not self.sender().hasFocus():
+            return
+        self._on_curve_point_dragged(idx, boost)
+
+    def _select_mode(self, mode: BassControlMode) -> None:
+        self.config.control_mode = mode
+        if mode == BassControlMode.FULL_AUTO:
+            self.engine.on_new_song_detected()
+        self.active_preset_id = None
+        self._commit_config()
+
+    def _select_auto_profile(self, profile: AutoBassProfile) -> None:
+        self.config.control_mode = BassControlMode.FULL_AUTO
+        self.config.auto_profile = profile
+        self.active_preset_id = None
+        self._commit_config()
+
+    def _select_threshold_mode(self, thr_mode: ThresholdMode) -> None:
+        self.config.threshold_mode = thr_mode
+        if not self.config.is_auto_threshold_active:
+            self.config.control_mode = BassControlMode.AUTO_THRESHOLD
+        self.active_preset_id = None
+        self._commit_config()
+
+    def _select_wheel_action(self, action: CrusherWheelAction) -> None:
+        self.config.wheel_action = action
+        self._commit_config()
+
+    def _on_thr_slider_changed(self, val: int) -> None:
+        if self.config.is_auto_threshold_active:
+            self.config.auto_threshold_sensitivity = val / 100.0
+        else:
+            # Shift all 10 multipoint threshold points uniformly by the master delta
+            delta = float(val) - self.config.threshold_db
+            self.config.threshold_points = [
+                FrequencyControlPoint(
+                    p.frequency_hz,
+                    max(MIN_THRESHOLD_DB, min(MAX_THRESHOLD_DB, p.boost_percent + delta)),
+                )
+                for p in self.config.threshold_points
+            ]
+            self.config.threshold_db = float(val)
+        self.active_preset_id = None
+        self._commit_config()
+
+    def _on_attack_changed(self, val: int) -> None:
+        self.config.attack_ms = float(val)
+        self.active_preset_id = None
+        self._commit_config()
+
+    def _on_release_changed(self, val: int) -> None:
+        self.config.release_ms = float(val)
+        self.active_preset_id = None
+        self._commit_config()
+
+    def _on_save_preset(self) -> None:
+        name, ok = QInputDialog.getText(self, "Preset speichern", "Preset-Name:")
+        if ok and name.strip():
+            saved = self.storage.add_custom_preset(name.strip(), self.config)
+            self.active_preset_id = saved.id
+            self._rebuild_preset_buttons()
+
+    def _select_preset(self, preset: BassPreset) -> None:
+        self.config = BassEngineConfig.from_dict(preset.config.to_dict())
+        self.active_preset_id = preset.id
+        self._commit_config()
+
+    def _commit_config(self) -> None:
+        self.engine.update_config(self.config)
+        self.storage.save_active_config(self.config, self.active_preset_id)
+        self._refresh_all_controls()
+
+    # ------------------------------------------------------------------ Voice Control
+    def _on_voice_toggle(self) -> None:
+        if self.voice_enabled:
+            self._stop_voice_pipeline()
+            return
+
+        if not self.vosk_manager.is_ready():
+            self.voice_dl_bar.show()
+            self.voice_toggle_btn.setEnabled(False)
+
+            def _dl():
+                try:
+                    self.vosk_manager.download_and_extract(
+                        on_progress=lambda p: self.signals.voice_download_progress.emit(p)
+                    )
+                    self.signals.voice_status.emit("model_ready", "Modell geladen!")
+                except Exception as exc:
+                    self.signals.voice_status.emit("error", f"Download-Fehler: {exc}")
+
+            threading.Thread(target=_dl, daemon=True).start()
+            return
+
+        self._start_voice_pipeline()
+
+    def _start_voice_pipeline(self) -> None:
+        self.voice_enabled = True
+        self.voice_toggle_btn.setText("Deaktivieren")
+        if not self.bt.is_connected:
+            self.voice_status_lbl.setText("Wartet auf Bluetooth-Verbindung…")
+            return
+
+        def _boot():
+            dec = OpusFrameDecoder()
+            if not dec.start():
+                self.signals.voice_status.emit("error", "Opus-Decoder fehlt (pip install av)")
+                return
+            eng = SkullVoiceEngine(
+                on_status=lambda k, m: self.signals.voice_status.emit(k, m),
+                on_wake_word=self._on_voice_wake_word,
+                on_timeout=lambda: self.media.resume_if_paused_for_wake_word(),
+                on_command=lambda c: self.signals.voice_command.emit(c),
+            )
+            if not eng.start(self.vosk_manager.model_dir):
+                dec.release()
+                return
+            self.opus_decoder = dec
+            self.voice_engine = eng
+
+            def _on_opus(frame: bytes):
+                pcm = dec.decode_frame(frame)
+                if pcm:
+                    eng.accept_pcm_16k(pcm)
+
+            ok = self.bt.start_voice_stream(
+                on_opus_frame=_on_opus,
+                on_closed=lambda reason: self.signals.voice_status.emit(
+                    "disabled", f"Channel 11 beendet ({reason})" if reason else "Deaktiviert"
+                ),
+            )
+            if not ok:
+                self.signals.voice_status.emit("error", "Channel 11 konnte nicht geöffnet werden")
+
+        threading.Thread(target=_boot, daemon=True).start()
+
+    def _stop_voice_pipeline(self) -> None:
+        self.voice_enabled = False
+        self.voice_toggle_btn.setText("Aktivieren")
+        self.bt.stop_voice_stream()
+        if self.voice_engine:
+            self.voice_engine.release()
+            self.voice_engine = None
+        if self.opus_decoder:
+            self.opus_decoder.release()
+            self.opus_decoder = None
+        self.voice_status_lbl.setText("Deaktiviert (100 % offline über Ch. 11)")
+
+    def _on_voice_wake_word(self) -> None:
+        self.media.pause_for_wake_word()
+        self.bt.send_zero_level()
+        play_wake_ding()
+
+    def _on_voice_command(self, cmd: VoiceCommand) -> None:
+        self.last_voice_cmd = cmd.label
+        was_paused_by_wake = self.media.consume_wake_pause_flag()
+
+        if cmd.kind == "media_pause":
+            if not was_paused_by_wake:
+                self.media.media_pause()
+        elif cmd.kind == "media_play":
+            self.media.media_play()
+        elif cmd.kind == "media_next":
+            if not was_paused_by_wake and self.media.is_playing() is False:
+                self.media.media_play()
+            else:
+                self.media.media_next()
+                if was_paused_by_wake:
+                    self.media.media_play()
+        elif cmd.kind == "media_prev":
+            self.media.media_previous()
+            if was_paused_by_wake:
+                self.media.media_play()
+        elif cmd.kind == "volume_up":
+            self.media.volume_up()
+            if was_paused_by_wake:
+                self.media.media_play()
+        elif cmd.kind == "volume_down":
+            self.media.volume_down()
+            if was_paused_by_wake:
+                self.media.media_play()
+        elif cmd.kind == "open_spotify":
+            self.media.open_spotify()
+        elif cmd.kind == "bass_pause":
+            if not self.is_paused:
+                self._on_pause_toggle()
+            if was_paused_by_wake:
+                self.media.media_play()
+        elif cmd.kind == "bass_resume":
+            if self.is_paused:
+                self._on_pause_toggle()
+            if was_paused_by_wake:
+                self.media.media_play()
+        elif cmd.kind == "bass_full_auto":
+            self._select_mode(BassControlMode.FULL_AUTO)
+            if was_paused_by_wake:
+                self.media.media_play()
+        elif cmd.kind == "set_profile" and cmd.profile is not None:
+            self._select_auto_profile(cmd.profile)
+            if was_paused_by_wake:
+                self.media.media_play()
+
+    # ------------------------------------------------------------------ Callbacks / Signals
+    def _on_audio_pcm(self, mono_samples, sample_rate: int, ts_ms: float) -> None:
+        frame = self.engine.process_pcm(mono_samples, sample_rate, ts_ms)
+        self.latest_frame = frame
+        if not self.is_paused and self.bt.is_connected:
+            self.bt.enqueue_level(frame.target_level)
+
+    def _on_bt_state(self, status: str, detail: str) -> None:
+        if status == "found":
+            name, mac = detail.split("|", 1)
+            self.mac_input.setText(mac)
+            self.storage.save_last_mac(mac)
+            self.status_label.setText(f"Gefunden: {name} ({mac})")
+            return
+
+        self.status_label.setText(detail)
+        if status == "connected":
+            self.connect_btn.setText("Trennen")
+            if self.voice_enabled:
+                self._start_voice_pipeline()
+        elif status in ("disconnected", "error"):
+            self.connect_btn.setText("Verbinden")
+
+    def _on_level_sent(self, level: int) -> None:
+        self.level_badge.setText(f"Level: {level} / 100")
+        self.level_bar.setValue(level)
+
+    def _on_wheel_scroll(self, direction: int) -> None:
+        if self.config.control_mode == BassControlMode.MANUAL:
+            delta = -2.0 if direction > 0 else +2.0
+            self.config.threshold_points = [
+                FrequencyControlPoint(
+                    p.frequency_hz,
+                    max(MIN_THRESHOLD_DB, min(MAX_THRESHOLD_DB, p.boost_percent + delta)),
+                )
+                for p in self.config.threshold_points
+            ]
+            self.config.threshold_db = sum(p.boost_percent for p in self.config.threshold_points) / len(self.config.threshold_points)
+            self._commit_config()
+            return
+
+        if self.config.wheel_action == CrusherWheelAction.VOLUME:
+            if direction > 0:
+                self.media.volume_up()
+            else:
+                self.media.volume_down()
+        elif self.config.wheel_action == CrusherWheelAction.AUTO_SENSITIVITY:
+            delta = -0.05 if direction > 0 else +0.05
+            self.config.auto_threshold_sensitivity = max(0.0, min(1.0, self.config.auto_threshold_sensitivity + delta))
+            self._commit_config()
+        elif self.config.wheel_action == CrusherWheelAction.CYCLE_AUTO_PROFILES:
+            if self.config.is_full_auto_active:
+                profiles = list(AutoBassProfile)
+                idx = profiles.index(self.config.auto_profile)
+                nxt = profiles[(idx + direction) % len(profiles)]
+                self._select_auto_profile(nxt)
+                self.tts.speak(nxt.value)
+            else:
+                presets = self.storage.list_presets()
+                if presets:
+                    cur = next((i for i, p in enumerate(presets) if p.id == self.active_preset_id), 0)
+                    nxt = presets[(cur + direction) % len(presets)]
+                    kept_action = self.config.wheel_action
+                    self.config = BassEngineConfig.from_dict(nxt.config.to_dict())
+                    self.config.control_mode = BassControlMode.AUTO_THRESHOLD
+                    self.config.wheel_action = kept_action
+                    self.active_preset_id = nxt.id
+                    self._commit_config()
+                    self.tts.speak(nxt.name.split(" (")[0])
+
+    def _on_audio_error(self, msg: str) -> None:
+        self.audio_err_label.setText(msg)
+        self.audio_err_label.show()
+
+    def _on_voice_download_progress(self, progress: float) -> None:
+        self.voice_dl_bar.setValue(int(progress * 100))
+        self.voice_status_lbl.setText(f"Lade Sprachmodell… {int(progress * 100)}%")
+
+    def _on_voice_status(self, kind: str, msg: str) -> None:
+        if kind == "model_ready":
+            self.voice_dl_bar.hide()
+            self.voice_toggle_btn.setEnabled(True)
+            self._start_voice_pipeline()
+            return
+        if kind == "error":
+            self.voice_dl_bar.hide()
+            self.voice_toggle_btn.setEnabled(True)
+        self.voice_status_lbl.setText(msg)
+
+    # ------------------------------------------------------------------ UI Refresh
+    def _tick_ui(self) -> None:
+        frame = self.latest_frame
+        if frame is None:
+            pts = self.config.control_points
+            thr_pts = self.config.threshold_points
+            self.canvas.update_data([], pts, thr_pts, self.config.threshold_db, self.config.is_auto_threshold_active, self.config.is_full_auto_active, None)
+            return
+
+        active_thr_avg = frame.effective_threshold_db if self.config.is_auto_threshold_active else self.config.threshold_db
+        active_thr_pts = frame.effective_threshold_points if self.config.is_auto_threshold_active else self.config.threshold_points
+        active_pts = frame.effective_control_points if self.config.is_full_auto_active else self.config.control_points
+
+        self.canvas.update_data(
+            spectrum=frame.display_spectrum,
+            control_points=active_pts,
+            threshold_points=active_thr_pts,
+            avg_threshold_db=active_thr_avg,
+            is_auto_threshold=self.config.is_auto_threshold_active,
+            is_full_auto=self.config.is_full_auto_active,
+            signature_label=frame.detected_signature_label,
+            thr_mode_label=frame.active_threshold_mode_label,
+        )
+
+        editing_thr = self._canvas_edit_target == "threshold"
+        display_pts = active_thr_pts if editing_thr else active_pts
+        for idx, pt in enumerate(display_pts[: len(self.band_value_labels)]):
+            if editing_thr:
+                db_val = int(round(pt.boost_percent))
+                self.band_value_labels[idx].setText(f"{db_val}dB")
+                self.band_slider_readouts[idx].setText(f"{db_val}dB")
+            else:
+                pct = int(round(pt.boost_percent))
+                self.band_value_labels[idx].setText(f"{pct}%")
+                self.band_slider_readouts[idx].setText(f"{pct}%")
+                if not self.band_sliders[idx].hasFocus():
+                    self.band_sliders[idx].blockSignals(True)
+                    self.band_sliders[idx].setValue(pct)
+                    self.band_sliders[idx].blockSignals(False)
+
+        if self.config.is_auto_threshold_active:
+            self.thr_title_lbl.setText(f"Auto-Sensitivität (Live: {round(frame.effective_threshold_db)} dB)")
+        if self.config.is_full_auto_active:
+            sig = frame.detected_signature_label or "Full-Auto"
+            self.full_auto_env_lbl.setText(
+                f"{sig}   •   ATK {round(frame.effective_attack_ms)} ms • REL {round(frame.effective_release_ms)} ms"
+            )
+
+    def _refresh_all_controls(self) -> None:
+        self.edit_boost_btn.setProperty("selectedOrange", self._canvas_edit_target == "boost")
+        self.edit_boost_btn.style().unpolish(self.edit_boost_btn)
+        self.edit_boost_btn.style().polish(self.edit_boost_btn)
+
+        self.edit_thr_btn.setProperty("selectedBlue", self._canvas_edit_target == "threshold")
+        self.edit_thr_btn.style().unpolish(self.edit_thr_btn)
+        self.edit_thr_btn.style().polish(self.edit_thr_btn)
+
+        for mode, btn in self.mode_buttons.items():
+            sel = self.config.control_mode == mode
+            btn.setProperty("selectedBlue", sel and mode == BassControlMode.FULL_AUTO)
+            btn.setProperty("selectedOrange", sel and mode != BassControlMode.FULL_AUTO)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+        self.profile_container.setVisible(self.config.is_full_auto_active)
+        for prof, btn in self.profile_buttons.items():
+            sel = self.config.auto_profile == prof
+            btn.setProperty("selectedBlue", sel)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+        self.thr_mode_container.setVisible(self.config.is_auto_threshold_active)
+        for tm, btn in self.thr_mode_buttons.items():
+            sel = self.config.threshold_mode == tm
+            btn.setProperty("selectedBlue", sel and tm == ThresholdMode.AUTO)
+            btn.setProperty("selectedOrange", sel and tm != ThresholdMode.AUTO)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+        self.thr_slider.blockSignals(True)
+        if self.config.is_auto_threshold_active:
+            self.thr_title_lbl.setText("Auto-Sensitivität")
+            self.thr_slider.setRange(0, 100)
+            pct = int(round(self.config.auto_threshold_sensitivity * 100))
+            self.thr_slider.setValue(pct)
+            self.thr_val_lbl.setText(f"{pct}%")
+        else:
+            self.thr_title_lbl.setText("Threshold (Schwellenwert)")
+            self.thr_slider.setRange(int(MIN_THRESHOLD_DB), int(MAX_THRESHOLD_DB))
+            db = int(round(self.config.threshold_db))
+            self.thr_slider.setValue(db)
+            self.thr_val_lbl.setText(f"{db} dB")
+        self.thr_slider.blockSignals(False)
+
+        self.full_auto_env_lbl.setVisible(self.config.is_full_auto_active)
+        self.env_sliders_container.setVisible(not self.config.is_full_auto_active)
+
+        self.atk_slider.blockSignals(True)
+        self.atk_slider.setValue(int(round(self.config.attack_ms)))
+        self.atk_val_lbl.setText(f"{int(round(self.config.attack_ms))} ms")
+        self.atk_slider.blockSignals(False)
+
+        self.rel_slider.blockSignals(True)
+        self.rel_slider.setValue(int(round(self.config.release_ms)))
+        self.rel_val_lbl.setText(f"{int(round(self.config.release_ms))} ms")
+        self.rel_slider.blockSignals(False)
+
+        is_manual = self.config.control_mode == BassControlMode.MANUAL
+        self.wheel_btn_container.setVisible(not is_manual)
+        self.wheel_hint_lbl.setText(
+            "Scrollen: Threshold (↑ senkt -2 dB, ↓ erhöht +2 dB)"
+            if is_manual
+            else "Scrollen am Rad steuert (Modi/Presets inkl. TTS-Ansage):"
+        )
+        for act, btn in self.wheel_buttons.items():
+            sel = self.config.wheel_action == act
+            btn.setProperty("selectedOrange", sel)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+        self._rebuild_preset_buttons()
+
+    def _rebuild_preset_buttons(self) -> None:
+        while self.presets_grid.count():
+            item = self.presets_grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        presets = self.storage.list_presets()
+        for i, preset in enumerate(presets):
+            btn = QPushButton(preset.name)
+            btn.setObjectName("Chip")
+            sel = preset.id == self.active_preset_id
+            btn.setProperty("selectedOrange", sel)
+            btn.clicked.connect(lambda _=False, p=preset: self._select_preset(p))
+            self.presets_grid.addWidget(btn, i // 2, i % 2)
+
+    def closeEvent(self, event) -> None:
+        self._ui_timer.stop()
+        self.audio.stop()
+        self._stop_voice_pipeline()
+        self.bt.disconnect()
+        self.tts.stop()
+        super().closeEvent(event)
+
+
+def main() -> None:
+    app = QApplication(sys.argv)
+    app.setStyleSheet(STYLESHEET)
+    win = CrusherDesktopWindow()
+    win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

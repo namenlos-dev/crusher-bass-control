@@ -1,0 +1,31 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer headphone arc in vibrant Orange -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF7A00"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round"
+        android:pathData="M31,58 C31,42 41,31 54,31 C67,31 77,42 77,58" />
+    <!-- Left earcup -->
+    <path
+        android:fillColor="#F5F7FA"
+        android:pathData="M28,55 h7 a4,4 0,0 1,4 4 v14 a4,4 0,0 1,-4 4 h-7 a5,5 0,0 1,-5 -5 v-12 a5,5 0,0 1,5 -5 z" />
+    <!-- Right earcup -->
+    <path
+        android:fillColor="#F5F7FA"
+        android:pathData="M73,55 h7 a5,5 0,0 1,5 5 v12 a5,5 0,0 1,-5 5 h-7 a4,4 0,0 1,-4 -4 v-14 a4,4 0,0 1,4 -4 z" />
+    <!-- Bass equalizer bars in Blue & Orange -->
+    <path
+        android:fillColor="#2997FF"
+        android:pathData="M45,58 h4 v14 h-4 z" />
+    <path
+        android:fillColor="#FF7A00"
+        android:pathData="M52,48 h4 v24 h-4 z" />
+    <path
+        android:fillColor="#2997FF"
+        android:pathData="M59,54 h4 v18 h-4 z" />
+</vector>
