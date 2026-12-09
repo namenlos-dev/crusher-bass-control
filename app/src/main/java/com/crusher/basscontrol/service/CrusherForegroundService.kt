@@ -119,6 +119,7 @@ class CrusherForegroundService : Service() {
         serviceScope.launch {
             controller.bluetoothManager.wheelEvents.collect { direction ->
                 val cfg = controller.boostEngine.getConfig()
+                if (!cfg.wheelControlEnabled) return@collect
                 when (cfg.controlMode) {
                     BassControlMode.MANUAL -> {
                         // Scroll UP (+1) lowers all 10 threshold points (-2 dB), scroll DOWN raises (+2 dB)

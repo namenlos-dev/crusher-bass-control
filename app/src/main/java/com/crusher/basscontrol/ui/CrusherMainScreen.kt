@@ -225,6 +225,7 @@ fun CrusherMainScreen(
             onSelectMode = viewModel::onSelectControlMode,
             onSelectAutoProfile = viewModel::onSelectAutoProfile,
             onSelectThresholdMode = viewModel::onSelectThresholdMode,
+            onToggleWheelControl = viewModel::onToggleWheelControl,
             onSelectWheelAction = viewModel::onSelectWheelAction,
             onRecalibrateSong = viewModel::onRecalibrateSong,
             onAutoSensitivityChange = viewModel::onUpdateAutoSensitivity,
@@ -516,6 +517,7 @@ private fun FineTuningCard(
     onSelectMode: (BassControlMode) -> Unit,
     onSelectAutoProfile: (AutoBassProfile) -> Unit,
     onSelectThresholdMode: (ThresholdMode) -> Unit,
+    onToggleWheelControl: (Boolean) -> Unit,
     onSelectWheelAction: (CrusherWheelAction) -> Unit,
     onRecalibrateSong: () -> Unit,
     onAutoSensitivityChange: (Float) -> Unit,
@@ -770,68 +772,89 @@ private fun FineTuningCard(
             )
         }
 
-        // Crusher Bass Wheel (Headset Hardware Rotor) Assignment
+        // Crusher Bass Wheel (Headset Hardware Rotor) Assignment — In Development, OFF by default
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color(0xFF06080C))
                 .border(1.dp, CrusherColors.Border, RoundedCornerShape(12.dp))
-                .padding(12.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = strings.wheelCardTitle,
-                style = MaterialTheme.typography.labelMedium,
-                color = CrusherColors.TextPrimary
-            )
-
-            if (config.controlMode == BassControlMode.MANUAL) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = strings.wheelManualHint,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CrusherColors.AccentOrange
-                )
-            } else {
-                Text(
-                    text = strings.wheelAutoHint,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CrusherColors.TextSecondary,
+                    text = strings.wheelCardTitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (config.wheelControlEnabled) CrusherColors.TextPrimary else CrusherColors.TextSecondary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    CrusherWheelAction.entries.forEach { action ->
-                        val selected = config.wheelAction == action
-                        FilterChip(
-                            selected = selected,
-                            onClick = { onSelectWheelAction(action) },
-                            label = {
-                                Text(
-                                    text = strings.wheelActionLabel(action),
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            modifier = Modifier.weight(1f),
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = CrusherColors.SurfaceElevated,
-                                labelColor = CrusherColors.TextSecondary,
-                                selectedContainerColor = CrusherColors.AccentOrangeSoft,
-                                selectedLabelColor = Color.White
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
+                Switch(
+                    checked = config.wheelControlEnabled,
+                    onCheckedChange = onToggleWheelControl,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = CrusherColors.AccentOrange,
+                        uncheckedThumbColor = CrusherColors.TextSecondary,
+                        uncheckedTrackColor = CrusherColors.SurfaceElevated
+                    )
+                )
+            }
+
+            if (config.wheelControlEnabled) {
+                if (config.controlMode == BassControlMode.MANUAL) {
+                    Text(
+                        text = strings.wheelManualHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CrusherColors.AccentOrange
+                    )
+                } else {
+                    Text(
+                        text = strings.wheelAutoHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CrusherColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CrusherWheelAction.entries.forEach { action ->
+                            val selected = config.wheelAction == action
+                            FilterChip(
                                 selected = selected,
-                                borderColor = CrusherColors.Border,
-                                selectedBorderColor = CrusherColors.AccentOrange
+                                onClick = { onSelectWheelAction(action) },
+                                label = {
+                                    Text(
+                                        text = strings.wheelActionLabel(action),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = CrusherColors.SurfaceElevated,
+                                    labelColor = CrusherColors.TextSecondary,
+                                    selectedContainerColor = CrusherColors.AccentOrangeSoft,
+                                    selectedLabelColor = Color.White
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = CrusherColors.Border,
+                                    selectedBorderColor = CrusherColors.AccentOrange
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }

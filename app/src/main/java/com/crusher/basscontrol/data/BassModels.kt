@@ -69,6 +69,7 @@ data class BassEngineConfig(
     val controlMode: BassControlMode = BassControlMode.FULL_AUTO,
     val autoProfile: AutoBassProfile = AutoBassProfile.AUTO,
     val thresholdMode: ThresholdMode = ThresholdMode.AUTO,
+    val wheelControlEnabled: Boolean = false,
     val wheelAction: CrusherWheelAction = CrusherWheelAction.AUTO_SENSITIVITY,
     val language: AppLanguage = AppLanguage.SYSTEM,
     val thresholdDb: Float = -32f,               // Master offset / average: -55 dB .. 0 dB

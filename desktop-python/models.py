@@ -85,6 +85,7 @@ class BassEngineConfig:
     control_mode: BassControlMode = BassControlMode.FULL_AUTO
     auto_profile: AutoBassProfile = AutoBassProfile.AUTO
     threshold_mode: ThresholdMode = ThresholdMode.AUTO
+    wheel_control_enabled: bool = False
     wheel_action: CrusherWheelAction = CrusherWheelAction.AUTO_SENSITIVITY
     language: AppLanguage = AppLanguage.SYSTEM
     threshold_db: float = -32.0  # Master offset / average threshold (-55..0 dB)
@@ -107,6 +108,7 @@ class BassEngineConfig:
             "control_mode": self.control_mode.value,
             "auto_profile": self.auto_profile.name,
             "threshold_mode": self.threshold_mode.name,
+            "wheel_control_enabled": self.wheel_control_enabled,
             "wheel_action": self.wheel_action.name,
             "language": self.language.name,
             "threshold_db": self.threshold_db,
@@ -165,6 +167,7 @@ class BassEngineConfig:
             control_mode=mode,
             auto_profile=profile,
             threshold_mode=thr_mode,
+            wheel_control_enabled=bool(data.get("wheel_control_enabled", False)),
             wheel_action=wheel,
             language=language,
             threshold_db=base_thr,

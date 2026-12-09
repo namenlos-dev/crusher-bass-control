@@ -196,6 +196,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun onToggleWheelControl(enabled: Boolean) {
+        val current = _config.value
+        if (current.wheelControlEnabled == enabled) return
+        applyConfigUpdate(current.copy(wheelControlEnabled = enabled), presetId = _activePresetId.value)
+    }
+
     fun onSelectWheelAction(action: CrusherWheelAction) {
         val current = _config.value
         if (current.wheelAction == action) return
@@ -334,7 +340,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onSelectPreset(preset: BassPreset) {
         applyConfigUpdate(
-            preset.config.copy(language = _config.value.language),
+            preset.config.copy(
+                language = _config.value.language,
+                wheelControlEnabled = _config.value.wheelControlEnabled
+            ),
             presetId = preset.id
         )
     }

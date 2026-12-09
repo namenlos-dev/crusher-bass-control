@@ -539,15 +539,21 @@ class CrusherDesktopWindow(QMainWindow):
 
         lay.addWidget(self.env_sliders_container)
 
-        # Crusher Bass Wheel assignment box
+        # Crusher Bass Wheel assignment box (In Development — OFF by default)
         wheel_box = QFrame()
         wheel_box.setObjectName("InnerBox")
         w_lay = QVBoxLayout(wheel_box)
         w_lay.setContentsMargins(12, 10, 12, 10)
         w_lay.setSpacing(6)
-        self.wheel_title_lbl = QLabel("Crusher Bass-Regler (Kopfhörer-Wheel)")
+        w_hdr = QHBoxLayout()
+        self.wheel_title_lbl = QLabel("Crusher Bass-Regler (In Development)")
         self.wheel_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
-        w_lay.addWidget(self.wheel_title_lbl)
+        w_hdr.addWidget(self.wheel_title_lbl, 1)
+        self.wheel_toggle_btn = QPushButton("Aktivieren")
+        self.wheel_toggle_btn.setObjectName("Chip")
+        self.wheel_toggle_btn.clicked.connect(self._on_wheel_toggle)
+        w_hdr.addWidget(self.wheel_toggle_btn)
+        w_lay.addLayout(w_hdr)
 
         self.wheel_hint_lbl = QLabel("")
         self.wheel_hint_lbl.setObjectName("Muted")
@@ -692,6 +698,9 @@ class CrusherDesktopWindow(QMainWindow):
         self.atk_title_lbl.setText(s["attack_label"])
         self.rel_title_lbl.setText(s["release_label"])
         self.wheel_title_lbl.setText(s["wheel_title"])
+        self.wheel_toggle_btn.setText(
+            s["voice_disable"] if self.config.wheel_control_enabled else s["voice_enable"]
+        )
         self.wheel_buttons[CrusherWheelAction.CYCLE_AUTO_PROFILES].setText(s["wheel_modes"])
         self.wheel_buttons[CrusherWheelAction.VOLUME].setText(s["wheel_volume"])
         self.wheel_buttons[CrusherWheelAction.AUTO_SENSITIVITY].setText(s["wheel_sens"])
@@ -809,6 +818,11 @@ class CrusherDesktopWindow(QMainWindow):
         self.active_preset_id = None
         self._commit_config()
 
+    def _on_wheel_toggle(self) -> None:
+        self.config.wheel_control_enabled = not self.config.wheel_control_enabled
+        self._commit_config()
+        self._apply_language()
+
     def _select_wheel_action(self, action: CrusherWheelAction) -> None:
         self.config.wheel_action = action
         self._commit_config()
@@ -850,8 +864,10 @@ class CrusherDesktopWindow(QMainWindow):
 
     def _select_preset(self, preset: BassPreset) -> None:
         current_lang = self.config.language
+        current_wheel_enabled = self.config.wheel_control_enabled
         self.config = BassEngineConfig.from_dict(preset.config.to_dict())
         self.config.language = current_lang
+        self.config.wheel_control_enabled = current_wheel_enabled
         self.active_preset_id = preset.id
         self._commit_config()
 
@@ -1028,6 +1044,8 @@ class CrusherDesktopWindow(QMainWindow):
         self.level_bar.setValue(level)
 
     def _on_wheel_scroll(self, direction: int) -> None:
+        if not self.config.wheel_control_enabled:
+            return
         if self.config.control_mode == BassControlMode.MANUAL:
             delta = -2.0 if direction > 0 else +2.0
             self.config.threshold_points = [
@@ -1200,7 +1218,13 @@ class CrusherDesktopWindow(QMainWindow):
         self.rel_slider.blockSignals(False)
 
         is_manual = self.config.control_mode == BassControlMode.MANUAL
-        self.wheel_btn_container.setVisible(not is_manual)
+        wheel_on = self.config.wheel_control_enabled
+        self.wheel_toggle_btn.setText(s["voice_disable"] if wheel_on else s["voice_enable"])
+        self.wheel_toggle_btn.setProperty("selectedOrange", wheel_on)
+        self.wheel_toggle_btn.style().unpolish(self.wheel_toggle_btn)
+        self.wheel_toggle_btn.style().polish(self.wheel_toggle_btn)
+        self.wheel_hint_lbl.setVisible(wheel_on)
+        self.wheel_btn_container.setVisible(wheel_on and not is_manual)
         self.wheel_hint_lbl.setText(
             s["wheel_manual_hint"] if is_manual else s["wheel_auto_hint"]
         )
