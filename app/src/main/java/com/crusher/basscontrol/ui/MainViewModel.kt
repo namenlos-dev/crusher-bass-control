@@ -333,7 +333,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onSelectPreset(preset: BassPreset) {
-        applyConfigUpdate(preset.config, presetId = preset.id)
+        applyConfigUpdate(
+            preset.config.copy(language = _config.value.language),
+            presetId = preset.id
+        )
     }
 
     fun onSaveCustomPreset(name: String) {

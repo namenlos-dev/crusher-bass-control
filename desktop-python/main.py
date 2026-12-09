@@ -287,7 +287,7 @@ class CrusherDesktopWindow(QMainWindow):
             "selection-background-color: #1E3A5F; border: 1px solid #232A36; }"
         )
         for lang in AppLanguage:
-            self.lang_combo.addItem(lang.value, lang)
+            self.lang_combo.addItem(lang.value, lang.name)
         idx = list(AppLanguage).index(self.config.language)
         self.lang_combo.setCurrentIndex(idx)
         self.lang_combo.currentIndexChanged.connect(self._on_language_changed)
@@ -611,21 +611,21 @@ class CrusherDesktopWindow(QMainWindow):
         self.voice_h1_lbl = QLabel("Direkt (ohne Wakeword)")
         self.voice_h1_lbl.setStyleSheet("color: #2997FF; font-weight: bold; font-size: 12px; background: transparent;")
         cl.addWidget(self.voice_h1_lbl)
-        d1 = QLabel("„Pause“ / „Stopp“ • „Weiter“ (setzt pausierte Musik fort) • „Zurück“ • „Lauter“ / „Leiser“")
-        d1.setWordWrap(True)
-        d1.setObjectName("Muted")
-        cl.addWidget(d1)
+        self.voice_d1_lbl = QLabel("„Pause“ / „Stopp“ • „Weiter“ (setzt pausierte Musik fort) • „Zurück“ • „Lauter“ / „Leiser“")
+        self.voice_d1_lbl.setWordWrap(True)
+        self.voice_d1_lbl.setObjectName("Muted")
+        cl.addWidget(self.voice_d1_lbl)
 
         self.voice_h2_lbl = QLabel("Nach „Computer“ + Ding (5 s Fenster)")
         self.voice_h2_lbl.setStyleSheet("color: #FF7A00; font-weight: bold; font-size: 12px; margin-top: 4px; background: transparent;")
         cl.addWidget(self.voice_h2_lbl)
-        d2 = QLabel(
-            "„Bass aus“ / „Bass an“ • „Full-Auto“ • „Only Subbass“ • „Tiefbass“ • "
+        self.voice_d2_lbl = QLabel(
+            "„Bass aus“ / „Bass an“ • „Auto EQ“ • „Full-Auto“ • „Only Subbass“ • „Tiefbass“ • "
             "„Kick-Bass“ • „Kick-Punch“ • „Mid-Bass“ • „Warm“ • „Balanced“ • „Spotify“"
         )
-        d2.setWordWrap(True)
-        d2.setObjectName("Muted")
-        cl.addWidget(d2)
+        self.voice_d2_lbl.setWordWrap(True)
+        self.voice_d2_lbl.setObjectName("Muted")
+        cl.addWidget(self.voice_d2_lbl)
         lay.addWidget(cmd_box)
 
         return card
@@ -656,11 +656,15 @@ class CrusherDesktopWindow(QMainWindow):
 
     # ------------------------------------------------------------------ Actions
     def _on_language_changed(self, index: int) -> None:
-        lang = self.lang_combo.itemData(index)
-        if not isinstance(lang, AppLanguage) or lang == self.config.language:
+        raw = self.lang_combo.itemData(index)
+        try:
+            lang = raw if isinstance(raw, AppLanguage) else AppLanguage[str(raw)]
+        except KeyError:
+            return
+        if lang == self.config.language:
             return
         self.config.language = lang
-        self._apply_config(self.config, preset_id=self.active_preset_id)
+        self._commit_config()
         self._apply_language()
 
     def _apply_language(self) -> None:
@@ -676,7 +680,9 @@ class CrusherDesktopWindow(QMainWindow):
         self.spectrum_title_lbl.setText(s["spectrum_title"])
         self.edit_boost_btn.setText(s["btn_boost"])
         self.edit_thr_btn.setText(s["btn_threshold"])
-        self.sliders_toggle_btn.setText(s["btn_sliders"])
+        self.sliders_toggle_btn.setText(
+            s["btn_sliders_hide"] if self.eq_sliders_container.isVisible() else s["btn_sliders"]
+        )
         self.tuning_title_lbl.setText(s["tuning_title"])
         self.recal_btn.setText(s["btn_recalibrate"])
         self.mode_buttons[BassControlMode.FULL_AUTO].setText(s["mode_full_auto"])
@@ -703,7 +709,9 @@ class CrusherDesktopWindow(QMainWindow):
         else:
             self.voice_toggle_btn.setText(s["voice_disable"])
         self.voice_h1_lbl.setText(s["voice_cat_direct"])
+        self.voice_d1_lbl.setText(s["voice_cat_direct_desc"])
         self.voice_h2_lbl.setText(s["voice_cat_wake"])
+        self.voice_d2_lbl.setText(s["voice_cat_wake_desc"])
         self.presets_title_lbl.setText(s["presets_title"])
         self.save_preset_btn.setText(s["btn_save_preset"])
 
@@ -727,18 +735,20 @@ class CrusherDesktopWindow(QMainWindow):
         threading.Thread(target=self.bt.connect, args=(mac or None,), daemon=True).start()
 
     def _on_pause_toggle(self) -> None:
+        s = get_strings(self.config.language)
         self.is_paused = not self.is_paused
         if self.is_paused:
             self.engine.reset_envelope()
             self.bt.send_zero_level()
-            self.pause_btn.setText("Fortsetzen")
+            self.pause_btn.setText(s["btn_resume"])
         else:
-            self.pause_btn.setText("Pausieren")
+            self.pause_btn.setText(s["btn_pause"])
 
     def _toggle_eq_sliders(self) -> None:
+        s = get_strings(self.config.language)
         vis = not self.eq_sliders_container.isVisible()
         self.eq_sliders_container.setVisible(vis)
-        self.sliders_toggle_btn.setText("10-Band aus" if vis else "10-Band Slider")
+        self.sliders_toggle_btn.setText(s["btn_sliders_hide"] if vis else s["btn_sliders"])
 
     def _set_canvas_edit_target(self, target: str) -> None:
         self._canvas_edit_target = "threshold" if target == "threshold" else "boost"
@@ -835,7 +845,9 @@ class CrusherDesktopWindow(QMainWindow):
             self._rebuild_preset_buttons()
 
     def _select_preset(self, preset: BassPreset) -> None:
+        current_lang = self.config.language
         self.config = BassEngineConfig.from_dict(preset.config.to_dict())
+        self.config.language = current_lang
         self.active_preset_id = preset.id
         self._commit_config()
 
