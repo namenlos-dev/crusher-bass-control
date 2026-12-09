@@ -24,11 +24,11 @@ Out of the box, the Skullcandy Crusher ANC 2 uses a fixed haptic bass slider —
 
 ```mermaid
 flowchart LR
-    A["Live System Audio<br/>(WASAPI / PipeWire / BlackHole / Visualizer)"] --> B["Real-Time FFT<br/>(20–200 Hz)"]
-    B --> C["10-Band Auto EQ<br/>& Multipoint Threshold"]
-    C --> D["Attack / Release<br/>Envelope"]
-    D --> E["Bluetooth SPP<br/>RFCOMM Channel 9"]
-    E --> F["Skullcandy Crusher ANC 2<br/>Haptic Motor (0–100%)"]
+    A["Live System Audio"] --> B["Real-Time FFT (20-200 Hz)"]
+    B --> C["10-Band Auto EQ + Multipoint Threshold"]
+    C --> D["Attack / Release Envelope"]
+    D --> E["Bluetooth SPP (RFCOMM Ch. 9)"]
+    E --> F["Crusher ANC 2 Haptic Motor (0-100%)"]
 ```
 
 ---
