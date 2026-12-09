@@ -1,4 +1,4 @@
-"""Cross-platform (Windows & Linux) media controls, Ding chime, and Text-to-Speech announcements."""
+"""Cross-platform (Windows, Linux & macOS) media controls, Ding chime, and Text-to-Speech announcements."""
 
 from __future__ import annotations
 
@@ -50,6 +50,22 @@ class SystemMediaController:
         self._paused_by_wake_word = False
 
     def is_playing(self) -> Optional[bool]:
+        if sys.platform == "darwin":
+            for app in ("Spotify", "Music"):
+                try:
+                    out = subprocess.check_output(
+                        ["osascript", "-e", f'if application "{app}" is running then tell application "{app}" to player state as string'],
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        timeout=1.5,
+                    ).strip().lower()
+                    if out == "playing":
+                        return True
+                    if out in ("paused", "stopped"):
+                        return False
+                except Exception:
+                    continue
+            return None
         if sys.platform != "win32" and shutil.which("playerctl"):
             try:
                 out = subprocess.check_output(
@@ -81,36 +97,52 @@ class SystemMediaController:
     def media_play_pause(self) -> None:
         if sys.platform == "win32":
             self._win_vk(0xB3)  # VK_MEDIA_PLAY_PAUSE
+        elif sys.platform == "darwin":
+            self._macos_media("playpause")
         elif shutil.which("playerctl"):
             subprocess.Popen(["playerctl", "play-pause"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def media_pause(self) -> None:
         if sys.platform == "win32":
             self._win_vk(0xB3)
+        elif sys.platform == "darwin":
+            self._macos_media("pause")
         elif shutil.which("playerctl"):
             subprocess.Popen(["playerctl", "pause"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def media_play(self) -> None:
         if sys.platform == "win32":
             self._win_vk(0xB3)
+        elif sys.platform == "darwin":
+            self._macos_media("play")
         elif shutil.which("playerctl"):
             subprocess.Popen(["playerctl", "play"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def media_next(self) -> None:
         if sys.platform == "win32":
             self._win_vk(0xB0)  # VK_MEDIA_NEXT_TRACK
+        elif sys.platform == "darwin":
+            self._macos_media("next track")
         elif shutil.which("playerctl"):
             subprocess.Popen(["playerctl", "next"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def media_previous(self) -> None:
         if sys.platform == "win32":
             self._win_vk(0xB1)  # VK_MEDIA_PREV_TRACK
+        elif sys.platform == "darwin":
+            self._macos_media("previous track")
         elif shutil.which("playerctl"):
             subprocess.Popen(["playerctl", "previous"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def volume_up(self) -> None:
         if sys.platform == "win32":
             self._win_vk(0xAF)  # VK_VOLUME_UP
+        elif sys.platform == "darwin":
+            subprocess.Popen(
+                ["osascript", "-e", "set volume output volume ((output volume of (get volume settings)) + 6)"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         elif shutil.which("wpctl"):
             subprocess.Popen(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif shutil.which("pactl"):
@@ -119,6 +151,12 @@ class SystemMediaController:
     def volume_down(self) -> None:
         if sys.platform == "win32":
             self._win_vk(0xAE)  # VK_VOLUME_DOWN
+        elif sys.platform == "darwin":
+            subprocess.Popen(
+                ["osascript", "-e", "set volume output volume ((output volume of (get volume settings)) - 6)"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         elif shutil.which("wpctl"):
             subprocess.Popen(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif shutil.which("pactl"):
@@ -128,11 +166,24 @@ class SystemMediaController:
         try:
             if sys.platform == "win32":
                 subprocess.Popen(["cmd", "/c", "start", "", "spotify:"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", "-a", "Spotify"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             elif shutil.which("spotify"):
                 subprocess.Popen(["spotify"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             pass
         self.media_play()
+
+    @staticmethod
+    def _macos_media(command: str) -> None:
+        script = (
+            f'if application "Spotify" is running then\n'
+            f'  tell application "Spotify" to {command}\n'
+            f'else if application "Music" is running then\n'
+            f'  tell application "Music" to {command}\n'
+            f'end if'
+        )
+        subprocess.Popen(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     @staticmethod
     def _win_vk(vk_code: int) -> None:
@@ -187,7 +238,9 @@ class DesktopTtsSpeaker:
             if text is None:
                 break
             try:
-                if engine is not None:
+                if sys.platform == "darwin" and shutil.which("say"):
+                    subprocess.run(["say", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                elif engine is not None:
                     engine.say(text)
                     engine.runAndWait()
                 elif sys.platform != "win32" and shutil.which("espeak-ng"):

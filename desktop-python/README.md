@@ -3,8 +3,8 @@
 Python-Desktop-Version von **Crusher Bass Control** für die **Skullcandy Crusher ANC 2**.
 
 ## Features
-- **Bluetooth SPP (RFCOMM Channel 9 & 11)** direkt über Pythons eingebautes `socket.AF_BLUETOOTH` (kein `pybluez` nötig).
-- **Echtzeit-Systemaudio-Loopback** (Windows WASAPI Loopback via `pyaudiowpatch`, Linux PipeWire/PulseAudio Monitor via `sounddevice`) mit hochauflösender 2048-Punkt-FFT.
+- **Bluetooth SPP (RFCOMM Channel 9 & 11)** nativ auf allen Plattformen: `socket.AF_BLUETOOTH` auf Windows & Linux, **Apple `IOBluetooth` (`pyobjc-framework-IOBluetooth`)** auf macOS.
+- **Echtzeit-Systemaudio-Loopback** (Windows WASAPI via `pyaudiowpatch`, Linux PipeWire/PulseAudio Monitor via `sounddevice`, macOS via **BlackHole 2ch** + Multi-Output-Gerät) mit hochauflösender 2048-Punkt-FFT.
 - **10-Band EQ & 10-Punkt Multipoint-Threshold (20–165 Hz)** im interaktiven Live-Visualizer (Schwarz mit Orange- und Blau-Akzenten).
 - **Full-Auto / Auto-THR / Manuell** inkl. **Auto EQ** + 7 Profilen (*Balanced, Only Subbass, Tiefbass, Kick-Bass, Kick-Punch, Mid-Bass, Warm*) und **4 Threshold-Modi** (*Auto, Boost, Kick, Soft*).
 - **Crusher Bass-Regler (Kopfhörer-Wheel)** mit exakter `headsetLevelBaseline`-Richtungserkennung (Threshold im Manuellen Modus; Modi/Presets mit TTS-Ansage, Lautstärke oder Sensitivität in Auto-Modi).

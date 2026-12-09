@@ -28,6 +28,7 @@ Both the Android app and the Python desktop app rely on the following third-part
 | **NumPy** | BSD-3-Clause | NumPy Developers — FFT & numerical DSP |
 | **sounddevice** | MIT | Matthias Geier — PortAudio Python bindings (Linux/macOS) |
 | **PyAudioWPatch** | MIT | s0d3s — Windows WASAPI Loopback audio capture |
+| **PyObjC (`pyobjc-framework-IOBluetooth`)** | MIT | Ronald Oussoren — native macOS Classic Bluetooth RFCOMM driver |
 | **Vosk (`vosk`)** | Apache-2.0 | Alpha Cephei Inc. — offline speech recognition |
 | **PyAV (`av`)** | BSD-3-Clause | PyAV Contributors (bundles FFmpeg / `libopus` under LGPL-2.1+ / BSD-3-Clause) |
 | **pyttsx3** | MPL-2.0 | Offline cross-platform text-to-speech |

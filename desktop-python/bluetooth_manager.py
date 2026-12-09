@@ -1,5 +1,8 @@
-"""Cross-platform (Windows & Linux) Classic Bluetooth SPP RFCOMM manager
+"""Cross-platform (Windows, Linux & macOS) Classic Bluetooth SPP RFCOMM manager
 for Skullcandy Crusher ANC 2 (Channel 9 AT commands + Channel 11 Opus voice stream).
+
+- Windows & Linux: Python's built-in socket.AF_BLUETOOTH (RFCOMM)
+- macOS: Apple's native IOBluetooth framework via pyobjc-framework-IOBluetooth
 """
 
 from __future__ import annotations
@@ -83,10 +86,225 @@ def should_send_level(
     return abs(clamped - last_sent_level) >= MIN_LEVEL_DELTA
 
 
-def discover_paired_crusher_devices() -> List[PairedBluetoothDevice]:
-    """Finds paired Skullcandy Crusher ANC 2 devices on Windows or Linux without extra packages."""
+def _discover_macos_crusher_devices() -> List[PairedBluetoothDevice]:
+    """Discovers paired Crusher ANC 2 devices on macOS via IOBluetooth or system_profiler."""
     devices: List[PairedBluetoothDevice] = []
     seen: set[str] = set()
+
+    # 1. Native IOBluetooth (fast & exact when pyobjc-framework-IOBluetooth is installed)
+    try:
+        import IOBluetooth  # type: ignore
+
+        for dev in IOBluetooth.IOBluetoothDevice.pairedDevices() or []:
+            name = str(dev.name() or TARGET_NAME)
+            raw_addr = str(dev.addressString() or "")
+            mac = format_mac(raw_addr)
+            if mac and mac not in seen and matches_crusher_device(name, mac):
+                seen.add(mac)
+                devices.append(PairedBluetoothDevice(name=name.strip() or TARGET_NAME, mac=mac))
+        if devices:
+            return devices
+    except Exception as exc:
+        logger.debug("macOS IOBluetooth pairedDevices scan failed: %s", exc)
+
+    # 2. Fallback: macOS built-in system_profiler SPBluetoothDataType
+    try:
+        out = subprocess.check_output(
+            ["system_profiler", "SPBluetoothDataType"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=6,
+        )
+        current_name = TARGET_NAME
+        for raw_line in out.splitlines():
+            line = raw_line.strip()
+            if line.endswith(":") and not line.lower().startswith(("address:", "minor type:", "services:")):
+                current_name = line[:-1].strip() or TARGET_NAME
+            elif "address:" in line.lower():
+                raw_mac = line.split(":", 1)[-1].strip()
+                mac = format_mac(raw_mac)
+                if len(mac) == 17 and mac not in seen and matches_crusher_device(current_name, mac):
+                    seen.add(mac)
+                    devices.append(PairedBluetoothDevice(name=current_name, mac=mac))
+    except Exception as exc:
+        logger.debug("macOS system_profiler Bluetooth scan failed: %s", exc)
+
+    return devices
+
+
+class _MacOSIOBluetoothSocket:
+    """Socket-compatible wrapper around Apple's IOBluetoothRFCOMMChannel (Channel 9 & 11)."""
+
+    def __init__(self, mac_address: str, channel_id: int, connect_timeout_s: float = 6.0) -> None:
+        self._mac = mac_address
+        self._channel_id = int(channel_id)
+        self._timeout_s: float = 0.5
+        self._rx_queue: "queue.Queue[Optional[bytes]]" = queue.Queue()
+        self._rx_buf = bytearray()
+        self._tx_queue: "queue.Queue[Tuple[bytes, threading.Event, List[Optional[Exception]]]]" = queue.Queue()
+        self._stop_event = threading.Event()
+        self._closed = False
+
+        connect_ready = threading.Event()
+        connect_error: List[Optional[Exception]] = [None]
+
+        self._thread = threading.Thread(
+            target=self._runloop_worker,
+            args=(connect_ready, connect_error),
+            daemon=True,
+        )
+        self._thread.start()
+
+        if not connect_ready.wait(timeout=connect_timeout_s):
+            self.close()
+            raise TimeoutError(f"macOS IOBluetooth RFCOMM Channel {channel_id} Timeout")
+        if connect_error[0] is not None:
+            self.close()
+            raise connect_error[0]
+
+    def _runloop_worker(
+        self,
+        connect_ready: threading.Event,
+        connect_error: List[Optional[Exception]],
+    ) -> None:
+        channel = None
+        try:
+            import IOBluetooth  # type: ignore
+            import objc  # type: ignore
+            from Foundation import NSDate, NSObject, NSRunLoop  # type: ignore
+
+            rx_queue = self._rx_queue
+
+            class _Delegate(NSObject):
+                @objc.typedSelector(b"v@:@^vQ")
+                def rfcommChannelData_data_length_(self, rfcommChannel, dataPointer, dataLength):
+                    try:
+                        if dataLength > 0 and dataPointer is not None:
+                            if isinstance(dataPointer, (bytes, bytearray)):
+                                chunk = bytes(dataPointer[:dataLength])
+                            else:
+                                chunk = bytes(memoryview(dataPointer)[:dataLength])
+                            rx_queue.put_nowait(chunk)
+                    except Exception as exc:
+                        logger.debug("macOS IOBluetooth data callback error: %s", exc)
+
+                def rfcommChannelClosed_(self, rfcommChannel):
+                    rx_queue.put_nowait(None)
+
+            delegate = _Delegate.alloc().init()
+            addr_dashed = self._mac.replace(":", "-").lower()
+            device = IOBluetooth.IOBluetoothDevice.deviceWithAddressString_(addr_dashed)
+            if device is None:
+                raise RuntimeError(f"Bluetooth-Gerät {self._mac} nicht gefunden (erst in macOS koppeln)")
+
+            status, channel = device.openRFCOMMChannelSync_withChannelID_delegate_(
+                None, self._channel_id, delegate
+            )
+            if status != 0 or channel is None:
+                raise OSError(
+                    f"IOBluetooth openRFCOMMChannel(ch={self._channel_id}) fehlgeschlagen "
+                    f"(Status {status}; prüfe Systemeinstellungen → Datenschutz → Bluetooth)"
+                )
+
+            connect_ready.set()
+
+            run_loop = NSRunLoop.currentRunLoop()
+            while not self._stop_event.is_set() and channel.isOpen():
+                # Drain outgoing writes on the RunLoop thread
+                while True:
+                    try:
+                        payload, done_ev, err_holder = self._tx_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    try:
+                        res = channel.writeSync_length_(payload, len(payload))
+                        if res != 0:
+                            err_holder.append(OSError(f"IOBluetooth writeSync error {res}"))
+                    except Exception as exc:
+                        err_holder.append(exc)
+                    finally:
+                        done_ev.set()
+
+                run_loop.runUntilDate_(NSDate.dateWithTimeIntervalSinceNow_(0.02))
+        except ImportError:
+            connect_error[0] = RuntimeError(
+                "pyobjc-framework-IOBluetooth fehlt (pip install pyobjc-framework-IOBluetooth)"
+            )
+            connect_ready.set()
+        except Exception as exc:
+            if not connect_ready.is_set():
+                connect_error[0] = exc
+                connect_ready.set()
+            else:
+                logger.debug("macOS IOBluetooth RunLoop exited: %s", exc)
+        finally:
+            self._closed = True
+            if channel is not None:
+                try:
+                    channel.closeChannel()
+                except Exception:
+                    pass
+            self._rx_queue.put_nowait(None)
+
+    def settimeout(self, timeout_s: float) -> None:
+        self._timeout_s = max(0.01, float(timeout_s))
+
+    def recv(self, bufsize: int) -> bytes:
+        if self._rx_buf:
+            out = bytes(self._rx_buf[:bufsize])
+            del self._rx_buf[:bufsize]
+            return out
+        if self._closed:
+            return b""
+        try:
+            chunk = self._rx_queue.get(timeout=self._timeout_s)
+        except queue.Empty:
+            raise socket.timeout("timed out")
+        if chunk is None:
+            self._closed = True
+            return b""
+        if len(chunk) <= bufsize:
+            return chunk
+        self._rx_buf.extend(chunk[bufsize:])
+        return chunk[:bufsize]
+
+    def sendall(self, data: bytes) -> None:
+        if self._closed or self._stop_event.is_set():
+            raise OSError("Bluetooth channel closed")
+        done = threading.Event()
+        err_holder: List[Optional[Exception]] = []
+        self._tx_queue.put((bytes(data), done, err_holder))
+        if not done.wait(timeout=2.0):
+            raise socket.timeout("IOBluetooth write timed out")
+        if err_holder and err_holder[0] is not None:
+            raise err_holder[0]
+
+    def close(self) -> None:
+        self._closed = True
+        self._stop_event.set()
+        self._rx_queue.put_nowait(None)
+
+
+def _open_rfcomm_channel(mac_address: str, channel_id: int, timeout_s: float = 6.0):
+    """Opens a Classic Bluetooth RFCOMM channel on Windows, Linux, or macOS."""
+    if sys.platform == "darwin":
+        return _MacOSIOBluetoothSocket(mac_address, channel_id, connect_timeout_s=timeout_s)
+    if not hasattr(socket, "AF_BLUETOOTH"):
+        raise RuntimeError("Python-Build ohne AF_BLUETOOTH-Unterstützung")
+    sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+    sock.settimeout(timeout_s)
+    sock.connect((mac_address, channel_id))
+    sock.settimeout(0.5)
+    return sock
+
+
+def discover_paired_crusher_devices() -> List[PairedBluetoothDevice]:
+    """Finds paired Skullcandy Crusher ANC 2 devices on Windows, Linux, or macOS."""
+    devices: List[PairedBluetoothDevice] = []
+    seen: set[str] = set()
+
+    if sys.platform == "darwin":
+        return _discover_macos_crusher_devices()
 
     if sys.platform == "win32":
         try:
@@ -193,17 +411,10 @@ class CrusherBluetoothManager:
                 target_mac = found[0].mac
                 target_name = found[0].name
 
-            if not hasattr(socket, "AF_BLUETOOTH"):
-                self._emit_state("error", "Python-Build ohne AF_BLUETOOTH-Unterstützung")
-                return False
-
             self._emit_state("connecting", f"Verbinde mit {target_name} ({target_mac})…")
 
             try:
-                sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
-                sock.settimeout(6.0)
-                sock.connect((target_mac, RFCOMM_CHANNEL_CONTROL))
-                sock.settimeout(0.5)
+                sock = _open_rfcomm_channel(target_mac, RFCOMM_CHANNEL_CONTROL, timeout_s=6.0)
 
                 self._sock = sock
                 self._connected_mac = target_mac
@@ -266,10 +477,7 @@ class CrusherBluetoothManager:
 
         self.stop_voice_stream()
         try:
-            vsock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
-            vsock.settimeout(5.0)
-            vsock.connect((self._connected_mac, RFCOMM_CHANNEL_VOICE))
-            vsock.settimeout(0.5)
+            vsock = _open_rfcomm_channel(self._connected_mac, RFCOMM_CHANNEL_VOICE, timeout_s=5.0)
             self._voice_sock = vsock
             self._voice_stop_event.clear()
 

@@ -1,4 +1,4 @@
-"""Cross-platform system audio loopback capture (Windows WASAPI Loopback / Linux PipeWire-Pulse monitor)."""
+"""Cross-platform system audio loopback capture (Windows WASAPI / Linux PipeWire-Pulse / macOS BlackHole)."""
 
 from __future__ import annotations
 
@@ -122,15 +122,28 @@ class SystemAudioCapture:
             return
 
         try:
-            # Prefer PulseAudio/PipeWire monitor device on Linux
+            # Prefer virtual loopback on macOS (BlackHole/Soundflower/Loopback) or Pulse/PipeWire monitor on Linux
             device_index = None
             devices = sd.query_devices()
-            for idx, dev in enumerate(devices):
-                name = str(dev.get("name", "")).lower()
-                if dev.get("max_input_channels", 0) > 0 and ("monitor" in name or "pipewire" in name or "pulse" in name):
-                    device_index = idx
-                    if "monitor" in name:
+            if sys.platform == "darwin":
+                macos_loopback_keywords = ("blackhole", "soundflower", "loopback", "vb-cable")
+                for idx, dev in enumerate(devices):
+                    name = str(dev.get("name", "")).lower()
+                    if dev.get("max_input_channels", 0) > 0 and any(k in name for k in macos_loopback_keywords):
+                        device_index = idx
                         break
+                if device_index is None and self.on_error:
+                    self.on_error(
+                        "macOS Loopback (BlackHole 2ch) nicht gefunden – installiere via 'brew install blackhole-2ch' "
+                        "und wähle ein Multi-Output-Gerät (Crusher ANC 2 + BlackHole 2ch)."
+                    )
+            else:
+                for idx, dev in enumerate(devices):
+                    name = str(dev.get("name", "")).lower()
+                    if dev.get("max_input_channels", 0) > 0 and ("monitor" in name or "pipewire" in name or "pulse" in name):
+                        device_index = idx
+                        if "monitor" in name:
+                            break
 
             dev_info = sd.query_devices(device_index, "input") if device_index is not None else sd.query_devices(kind="input")
             sample_rate = int(dev_info["default_samplerate"])

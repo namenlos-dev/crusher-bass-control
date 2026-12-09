@@ -23,6 +23,11 @@ install_system_deps_and_python() {
             eval "$(/opt/homebrew/bin/brew shellenv 2>/dev/null || /usr/local/bin/brew shellenv 2>/dev/null || true)"
         fi
         brew install python@3.12 portaudio opus
+        brew install blackhole-2ch || true
+        echo ""
+        echo "[macOS Hinweis] Fuer System-Audio-Loopback in 'Audio-MIDI-Setup' ein"
+        echo "  'Geraet mit mehreren Ausgaengen' (Crusher ANC 2 + BlackHole 2ch) erstellen."
+        echo "  Und in Systemeinstellungen -> Datenschutz -> Bluetooth dem Terminal/Python erlauben."
         return
     fi
 
