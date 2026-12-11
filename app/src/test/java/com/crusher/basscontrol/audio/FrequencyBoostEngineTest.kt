@@ -239,6 +239,53 @@ class FrequencyBoostEngineTest {
             autoFrame = autoEngine.processFft(calmSong, 48_000_000, t)
         }
         assertEquals("AUTO → Soft", autoFrame.activeThresholdModeLabel)
+
+        // 5. FPM (Frequency Picking Mode): picks 2-3 standout bass frequencies and cuts the rest
+        val fpmEngine = FrequencyBoostEngine(
+            BassEngineConfig(
+                controlMode = BassControlMode.AUTO_THRESHOLD,
+                thresholdMode = ThresholdMode.FPM,
+                autoThresholdSensitivity = 0.45f
+            )
+        )
+        // Two distinct bass peaks: bin k=1 (~46.9 Hz) and bin k=2 (~93.8 Hz), while k=3 (~140.6 Hz) is lower
+        val dualBassHit = ByteArray(1024).apply {
+            this[2] = 112
+            this[4] = 98
+            this[6] = 28
+        }
+        val dualBassFloor = ByteArray(1024).apply {
+            this[2] = 22
+            this[4] = 18
+            this[6] = 14
+        }
+        var fpmFrame = fpmEngine.processFft(dualBassFloor, 48_000_000, t)
+        repeat(40) { i ->
+            t += 50L
+            val fft = if (i % 4 == 0) dualBassHit else dualBassFloor
+            fpmFrame = fpmEngine.processFft(fft, 48_000_000, t)
+        }
+        t += 50L
+        fpmFrame = fpmEngine.processFft(dualBassHit, 48_000_000, t)
+        assertTrue(
+            "Expected FPM label to list picked frequencies, got ${fpmFrame.activeThresholdModeLabel}",
+            fpmFrame.activeThresholdModeLabel?.startsWith("FPM (") == true
+        )
+        val triggeringBassBins = fpmFrame.displaySpectrum.count { it.frequencyHz <= 105f && it.isTriggering }
+        val cutBins = fpmFrame.displaySpectrum.count { !it.isTriggering }
+        val bin165 = fpmFrame.displaySpectrum.first { it.frequencyHz == 165f }
+        assertTrue(
+            "Expected FPM to let picked bass frequencies trigger, got $triggeringBassBins triggering bins (${fpmFrame.activeThresholdModeLabel})",
+            triggeringBassBins >= 2
+        )
+        assertTrue(
+            "Expected FPM to cut the majority of unpicked frequencies, got only $cutBins cut bins",
+            cutBins >= 20
+        )
+        assertTrue(
+            "Expected FPM unpicked 165 Hz (${bin165.db} dB) to be cut below threshold (${bin165.thresholdDb} dB)",
+            !bin165.isTriggering
+        )
     }
 
     @Test

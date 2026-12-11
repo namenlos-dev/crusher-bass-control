@@ -1046,7 +1046,9 @@ private fun FineTuningCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ThresholdMode.entries.forEach { tm ->
@@ -1062,7 +1064,6 @@ private fun FineTuningCard(
                                     softWrap = false
                                 )
                             },
-                            modifier = Modifier.weight(1f),
                             colors = FilterChipDefaults.filterChipColors(
                                 containerColor = CrusherColors.SurfaceElevated,
                                 labelColor = CrusherColors.TextSecondary,

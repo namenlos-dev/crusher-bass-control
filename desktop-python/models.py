@@ -53,6 +53,7 @@ class ThresholdMode(str, Enum):
     BOOST = "Boost"
     KICK = "Kick"
     SOFT = "Soft"
+    FPM = "FPM"
 
 
 class AppLanguage(str, Enum):

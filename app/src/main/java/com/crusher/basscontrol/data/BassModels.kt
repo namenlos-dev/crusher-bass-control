@@ -40,7 +40,8 @@ enum class ThresholdMode(val displayName: String) {
     AUTO("Auto"),
     BOOST("Boost"),
     KICK("Kick"),
-    SOFT("Soft")
+    SOFT("Soft"),
+    FPM("FPM")
 }
 
 @Serializable

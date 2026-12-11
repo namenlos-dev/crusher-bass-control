@@ -52,7 +52,8 @@ internal data class MultipointThresholdResult(
     val bandThresholdsDb: FloatArray,
     val resolvedMode: ThresholdMode,
     val outputScale: Float,
-    val didSongReset: Boolean
+    val didSongReset: Boolean,
+    val pickedFrequenciesHz: List<Int> = emptyList()
 )
 
 /**
@@ -95,6 +96,9 @@ internal class MultipointThresholdController(private val bandCount: Int) {
     private val targetsScratch = FloatArray(bandCount)
     private val bassPeaksScratch = FloatArray(minOf(7, bandCount))
     private val peaksScratch = FloatArray(WINDOW_CAPACITY)
+    private val fpmScoresScratch = FloatArray(bandCount)
+    private val fpmPickedFlags = BooleanArray(bandCount)
+    private var lastPickedFrequenciesHz: List<Int> = emptyList()
     private var cachedDynamicSpanDb = 8f
 
     private var silenceStartMs = -1L
@@ -120,6 +124,7 @@ internal class MultipointThresholdController(private val bandCount: Int) {
         autoResolvedMode = ThresholdMode.BOOST
         candidateMode = ThresholdMode.BOOST
         candidateFrames = 0
+        lastPickedFrequenciesHz = emptyList()
     }
 
     fun update(
@@ -146,7 +151,8 @@ internal class MultipointThresholdController(private val bandCount: Int) {
                 bandThresholdsDb = smoothedThresholds.copyOf(),
                 resolvedMode = resolved,
                 outputScale = scale,
-                didSongReset = resetTriggered
+                didSongReset = resetTriggered,
+                pickedFrequenciesHz = if (resolved == ThresholdMode.FPM) lastPickedFrequenciesHz else emptyList()
             )
         }
 
@@ -237,6 +243,93 @@ internal class MultipointThresholdController(private val bandCount: Int) {
                 outputScale = 1.0f
             }
 
+            ThresholdMode.FPM -> {
+                // Frequency Picking Mode (FPM): automatically pick 2-3 standout bass frequencies
+                // (20..105 Hz) by peak energy, dynamic punch, and local prominence, and cut all other bands.
+                fpmPickedFlags.fill(false)
+                for (b in 0 until bandCount) {
+                    var score = peakDbs[b] + spans[b] * 0.40f
+                    val leftPeak = if (b > 0) peakDbs[b - 1] else Float.NEGATIVE_INFINITY
+                    val rightPeak = if (b < bandCount - 1) peakDbs[b + 1] else Float.NEGATIVE_INFINITY
+                    if (peakDbs[b] >= leftPeak && peakDbs[b] >= rightPeak) {
+                        score += 2.0f // reward distinct local peaks
+                    }
+                    if (b == 0) score -= 1.5f
+                    if (b == 8) score -= 9.0f
+                    if (b >= 9) score -= 14.0f
+                    fpmScoresScratch[b] = score
+                }
+
+                // 1. Primary standout bass band (search indices 0..7 -> 20..105 Hz)
+                val bassLimit = minOf(8, bandCount)
+                var primaryIdx = 0
+                var bestPrimaryScore = Float.NEGATIVE_INFINITY
+                for (b in 0 until bassLimit) {
+                    if (fpmScoresScratch[b] > bestPrimaryScore) {
+                        bestPrimaryScore = fpmScoresScratch[b]
+                        primaryIdx = b
+                    }
+                }
+                fpmPickedFlags[primaryIdx] = true
+                var pickedCount = 1
+                val primaryPeak = peakDbs[primaryIdx]
+
+                // 2. Pick up to 2 additional distinct non-adjacent bass bands within 9 dB of primary
+                while (pickedCount < 3) {
+                    var nextIdx = -1
+                    var nextBestScore = Float.NEGATIVE_INFINITY
+                    for (b in 0 until bassLimit) {
+                        if (fpmPickedFlags[b]) continue
+                        val adjacentPicked = (b > 0 && fpmPickedFlags[b - 1]) ||
+                            (b + 1 < bandCount && fpmPickedFlags[b + 1])
+                        if (adjacentPicked) continue
+                        if (peakDbs[b] >= primaryPeak - 9.0f && peakDbs[b] > -36f) {
+                            if (fpmScoresScratch[b] > nextBestScore) {
+                                nextBestScore = fpmScoresScratch[b]
+                                nextIdx = b
+                            }
+                        }
+                    }
+                    if (nextIdx < 0) break
+                    fpmPickedFlags[nextIdx] = true
+                    pickedCount++
+                }
+
+                // 3. Ensure at least 2 picked bands if a strong secondary band exists (even adjacent)
+                if (pickedCount < 2) {
+                    var fallbackIdx = -1
+                    var fallbackScore = Float.NEGATIVE_INFINITY
+                    for (b in 0 until bassLimit) {
+                        if (fpmPickedFlags[b]) continue
+                        if (peakDbs[b] >= primaryPeak - 11.0f && peakDbs[b] > -36f) {
+                            if (fpmScoresScratch[b] > fallbackScore) {
+                                fallbackScore = fpmScoresScratch[b]
+                                fallbackIdx = b
+                            }
+                        }
+                    }
+                    if (fallbackIdx >= 0) {
+                        fpmPickedFlags[fallbackIdx] = true
+                    }
+                }
+
+                // Cut all unpicked bands above their peaks; carve clean notches at picked frequencies
+                val pickedHz = ArrayList<Int>(3)
+                for (b in 0 until bandCount) {
+                    if (fpmPickedFlags[b]) {
+                        val offset = if (b == primaryIdx) -2.2f else -1.2f
+                        targets[b] = p70Dbs[b] + offset + sensBiasDb * 0.65f
+                        if (b < DEFAULT_CONTROL_FREQUENCIES_HZ.size) {
+                            pickedHz.add(DEFAULT_CONTROL_FREQUENCIES_HZ[b].roundToInt())
+                        }
+                    } else {
+                        targets[b] = (peakDbs[b] + 8.5f).coerceAtMost(MAX_AUTO_THRESHOLD_DB)
+                    }
+                }
+                lastPickedFrequenciesHz = pickedHz
+                outputScale = 1.0f
+            }
+
             ThresholdMode.SOFT, ThresholdMode.AUTO -> {
                 val baseFrac = 0.44f + sens * 0.36f
                 for (b in 0 until bandCount) {
@@ -268,7 +361,8 @@ internal class MultipointThresholdController(private val bandCount: Int) {
             bandThresholdsDb = smoothedThresholds.copyOf(),
             resolvedMode = resolved,
             outputScale = outputScale,
-            didSongReset = false
+            didSongReset = false,
+            pickedFrequenciesHz = if (resolved == ThresholdMode.FPM) lastPickedFrequenciesHz else emptyList()
         )
     }
 
@@ -298,6 +392,7 @@ internal class MultipointThresholdController(private val bandCount: Int) {
         val candidate = when {
             maxBassPeak < -18f || (meanBassFloor < -38f && maxBassPeak < -13f) -> ThresholdMode.SOFT
             peakConcentration >= 5.5f && maxSpan >= 10f -> ThresholdMode.KICK
+            peakConcentration >= 3.5f && maxSpan >= 8f -> ThresholdMode.FPM
             else -> ThresholdMode.BOOST
         }
 
@@ -753,10 +848,15 @@ class FrequencyBoostEngine(
                 FrequencyControlPoint(hz, res.bandThresholdsDb[i])
             }
             effectiveThresholdAvg = res.bandThresholdsDb.average().toFloat()
-            thrModeLabel = if (currentConfig.thresholdMode == ThresholdMode.AUTO) {
-                "AUTO → ${res.resolvedMode.displayName}"
+            val resolvedLabel = if (res.resolvedMode == ThresholdMode.FPM && res.pickedFrequenciesHz.isNotEmpty()) {
+                "FPM (${res.pickedFrequenciesHz.joinToString("/")} Hz)"
             } else {
                 res.resolvedMode.displayName
+            }
+            thrModeLabel = if (currentConfig.thresholdMode == ThresholdMode.AUTO) {
+                "AUTO → $resolvedLabel"
+            } else {
+                resolvedLabel
             }
         } else {
             resolvedMode = null

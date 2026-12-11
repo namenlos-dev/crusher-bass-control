@@ -91,10 +91,11 @@ class _MultipointThresholdController:
         self._smoothed_dbs = np.full(band_count, self.DEFAULT_INITIAL_DB, dtype=np.float32)
         self._last_update_ms = -1.0
 
-        # Hysteresis state for AUTO switching between BOOST / KICK / SOFT
+        # Hysteresis state for AUTO switching between BOOST / KICK / SOFT / FPM
         self._auto_resolved_mode: ThresholdMode = ThresholdMode.BOOST
         self._candidate_mode: ThresholdMode = ThresholdMode.BOOST
         self._candidate_frames: int = 0
+        self._last_picked_freqs_hz: List[int] = []
 
     def reset(self) -> None:
         self._count = 0
@@ -105,6 +106,11 @@ class _MultipointThresholdController:
         self._auto_resolved_mode = ThresholdMode.BOOST
         self._candidate_mode = ThresholdMode.BOOST
         self._candidate_frames = 0
+        self._last_picked_freqs_hz = []
+
+    @property
+    def picked_frequencies_hz(self) -> List[int]:
+        return list(self._last_picked_freqs_hz)
 
     def update(
         self,
@@ -177,6 +183,70 @@ class _MultipointThresholdController:
                 targets[dom_idx + 1] = min(-1.0, peak_dbs[dom_idx + 1] + 3.5 + max(0.0, sens_bias_db * 0.4))
             output_scale = 1.0
 
+        elif resolved == ThresholdMode.FPM:
+            # Frequency Picking Mode (FPM): automatically pick 2-3 standout bass frequencies
+            # (20..105 Hz) by peak energy, dynamic punch, and local prominence, and cut all other bands.
+            scores = peak_dbs.copy() + spans * 0.40
+            for b in range(self._n):
+                left_pk = peak_dbs[b - 1] if b > 0 else -999.0
+                right_pk = peak_dbs[b + 1] if b < self._n - 1 else -999.0
+                if peak_dbs[b] >= left_pk and peak_dbs[b] >= right_pk:
+                    scores[b] += 2.0
+            scores[0] -= 1.5
+            if self._n > 8:
+                scores[8] -= 9.0
+            if self._n > 9:
+                scores[9:] -= 14.0
+
+            bass_limit = min(8, self._n)
+            primary_idx = int(np.argmax(scores[:bass_limit]))
+            picked = [primary_idx]
+            primary_peak = float(peak_dbs[primary_idx])
+
+            # Pick up to 2 additional distinct non-adjacent bass bands within 9 dB of primary
+            while len(picked) < 3:
+                best_idx = -1
+                best_score = -1e9
+                for b in range(bass_limit):
+                    if b in picked:
+                        continue
+                    if any(abs(b - p) <= 1 for p in picked):
+                        continue
+                    if peak_dbs[b] >= primary_peak - 9.0 and peak_dbs[b] > -36.0:
+                        if scores[b] > best_score:
+                            best_score = float(scores[b])
+                            best_idx = b
+                if best_idx < 0:
+                    break
+                picked.append(best_idx)
+
+            # Ensure at least 2 picked bands if a strong secondary band exists
+            if len(picked) < 2:
+                best_idx = -1
+                best_score = -1e9
+                for b in range(bass_limit):
+                    if b in picked:
+                        continue
+                    if peak_dbs[b] >= primary_peak - 11.0 and peak_dbs[b] > -36.0:
+                        if scores[b] > best_score:
+                            best_score = float(scores[b])
+                            best_idx = b
+                if best_idx >= 0:
+                    picked.append(best_idx)
+
+            picked.sort()
+            targets = np.minimum(-1.0, peak_dbs + 8.5)
+            for b in picked:
+                offset = -2.2 if b == primary_idx else -1.2
+                targets[b] = p70_dbs[b] + offset + sens_bias_db * 0.65
+
+            self._last_picked_freqs_hz = [
+                int(round(DEFAULT_CONTROL_FREQUENCIES_HZ[b]))
+                for b in picked
+                if b < len(DEFAULT_CONTROL_FREQUENCIES_HZ)
+            ]
+            output_scale = 1.0
+
         else:  # ThresholdMode.SOFT
             # Selective threshold for calm/non-bass-heavy songs + gentle capped Crusher bass
             base_frac = 0.44 + sens * 0.36
@@ -221,7 +291,10 @@ class _MultipointThresholdController:
         # 2. Dominant single kick frequency with punchy transients -> KICK
         elif peak_concentration >= 5.5 and max_span >= 10.0:
             candidate = ThresholdMode.KICK
-        # 3. Full-bodied / sub-bass heavy song -> BOOST
+        # 3. Multiple distinct standout bass peaks -> FPM (Frequency Picking Mode)
+        elif peak_concentration >= 3.5 and max_span >= 8.0:
+            candidate = ThresholdMode.FPM
+        # 4. Full-bodied / sub-bass heavy song -> BOOST
         else:
             candidate = ThresholdMode.BOOST
 
@@ -546,10 +619,15 @@ class FrequencyBoostEngine:
                     for i, hz in enumerate(DEFAULT_CONTROL_FREQUENCIES_HZ)
                 ]
                 effective_threshold_avg = float(np.mean(auto_thr_arr))
+                picked_hz = self._threshold_ctrl.picked_frequencies_hz
+                if resolved_thr_mode == ThresholdMode.FPM and picked_hz:
+                    resolved_lbl = f"FPM ({'/'.join(str(f) for f in picked_hz)} Hz)"
+                else:
+                    resolved_lbl = resolved_thr_mode.value
                 thr_mode_label = (
-                    f"AUTO → {resolved_thr_mode.value}"
+                    f"AUTO → {resolved_lbl}"
                     if cfg.threshold_mode == ThresholdMode.AUTO
-                    else resolved_thr_mode.value
+                    else resolved_lbl
                 )
             else:
                 song_reset = False

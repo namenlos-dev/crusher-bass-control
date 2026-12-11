@@ -825,6 +825,8 @@ class CrusherDesktopWindow(QMainWindow):
         for tm in ThresholdMode:
             b = QPushButton(tm.value)
             b.setObjectName("Chip")
+            if tm == ThresholdMode.FPM:
+                b.setToolTip("Frequency Picking Mode (FPM): picks 2–3 standout bass frequencies and cuts the rest")
             b.clicked.connect(lambda _=False, m=tm: self._select_threshold_mode(m))
             tm_row.addWidget(b, 1)
             self.thr_mode_buttons[tm] = b
