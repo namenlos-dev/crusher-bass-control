@@ -237,8 +237,8 @@ def level_percent_to_anc_gain_db(percent: int) -> float:
 TARGET_NAME = "Crusher ANC 2"
 TARGET_MAC_PREFIX = "30:E1:AA"
 
-MIN_PACKET_INTERVAL_S = 0.050  # 50 ms
-MIN_LEVEL_DELTA = 3
+MIN_PACKET_INTERVAL_S = 0.075  # 75 ms (reduces Bluetooth ACL contention with A2DP audio)
+MIN_LEVEL_DELTA = 4
 ACK_TIMEOUT_S = 0.120          # 120 ms
 
 OPUS_FRAME_SIZE = 40

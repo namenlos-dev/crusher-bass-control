@@ -61,6 +61,10 @@ def build_linux_desktop_entry(app_dir: Path, minimized: bool = False) -> str:
     else:
         py = _resolve_python_executable(app_dir, "linux")
         exec_cmd = f'"{py}" "{app_dir / "main.py"}"' + (" --minimized" if minimized else "")
+    icon_line = ""
+    icon_png = app_dir / "crusher_icon.png"
+    if icon_png.exists():
+        icon_line = f"Icon={icon_png}\n"
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
@@ -68,6 +72,7 @@ def build_linux_desktop_entry(app_dir: Path, minimized: bool = False) -> str:
         "Comment=Real-Time Haptic Bass Companion for Skullcandy Crusher ANC 2\n"
         f"Exec={exec_cmd}\n"
         f"Path={app_dir}\n"
+        f"{icon_line}"
         "Terminal=false\n"
         "Categories=AudioVideo;Audio;\n"
         "X-GNOME-Autostart-enabled=true\n"

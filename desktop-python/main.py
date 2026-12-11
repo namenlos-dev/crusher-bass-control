@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 import threading
+from pathlib import Path
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal, QObject
@@ -24,12 +25,14 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSlider,
+    QStackedWidget,
     QStyle,
     QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 
+from app_icon import build_crusher_icon, render_crusher_pixmap
 from audio_capture import SystemAudioCapture
 from autostart import is_autostart_enabled, set_autostart
 from bluetooth_manager import (
@@ -332,7 +335,9 @@ class CrusherDesktopWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("CRUSHER ANC 2 — Companion")
-        self.resize(1180, 760)
+        self.app_icon = build_crusher_icon(export_dir=Path(__file__).resolve().parent)
+        self.setWindowIcon(self.app_icon)
+        self.resize(1240, 780)
 
         self.storage = PresetStorage()
         self.config: BassEngineConfig = self.storage.load_active_config()
@@ -425,12 +430,36 @@ class CrusherDesktopWindow(QMainWindow):
         tb_lay.setContentsMargins(20, 10, 20, 10)
         tb_lay.setSpacing(10)
 
+        brand_icon = QLabel()
+        brand_icon.setPixmap(render_crusher_pixmap(26))
+        brand_icon.setFixedSize(26, 26)
+        brand_icon.setStyleSheet("background: transparent;")
         brand = QLabel("CRUSHER ANC 2")
         brand.setObjectName("BrandTitle")
         brand_sub = QLabel("Companion")
         brand_sub.setObjectName("BrandSub")
+        tb_lay.addWidget(brand_icon)
         tb_lay.addWidget(brand)
         tb_lay.addWidget(brand_sub)
+        tb_lay.addStretch(1)
+
+        # Clean top navigation pill bar for the Center Studio tabs
+        nav_wrap = QFrame()
+        nav_wrap.setStyleSheet(
+            "background-color: #131417; border: 1px solid #22252D; border-radius: 11px;"
+        )
+        nav_lay = QHBoxLayout(nav_wrap)
+        nav_lay.setContentsMargins(4, 3, 4, 3)
+        nav_lay.setSpacing(4)
+        self.nav_buttons: List[QPushButton] = []
+        for idx, label in enumerate(("Bass Control", "On-Device EQ", "ANC & Headset")):
+            nb = QPushButton(label)
+            nb.setObjectName("Chip")
+            nb.setProperty("selectedBlue", idx == 0)
+            nb.clicked.connect(lambda _=False, i=idx: self._select_center_tab(i))
+            nav_lay.addWidget(nb)
+            self.nav_buttons.append(nb)
+        tb_lay.addWidget(nav_wrap)
         tb_lay.addStretch(1)
 
         self.lang_combo = QComboBox()
@@ -464,45 +493,74 @@ class CrusherDesktopWindow(QMainWindow):
         bento.setContentsMargins(16, 14, 16, 16)
         bento.setSpacing(14)
 
-        # Left Column: Connected Headset + Presets
+        # Left Column: Connected Headset + App & Hardware Info
         left_col = QVBoxLayout()
         left_col.setSpacing(14)
         left_col.addWidget(self._build_header_card())
-        left_col.addWidget(self._build_presets_card())
+        left_col.addWidget(self._build_app_card())
         left_col.addStretch(1)
         left_wrap = QWidget()
         left_wrap.setLayout(left_col)
-        left_wrap.setMinimumWidth(265)
-        left_wrap.setMaximumWidth(310)
+        left_wrap.setMinimumWidth(275)
+        left_wrap.setMaximumWidth(305)
 
-        # Center Column (Hero): Live Spectrum + Mode & Fine-Tuning
-        center_col = QVBoxLayout()
-        center_col.setSpacing(14)
-        center_col.addWidget(self._build_spectrum_card())
-        center_col.addWidget(self._build_tuning_card())
-        center_col.addStretch(1)
-        center_wrap = QWidget()
-        center_wrap.setLayout(center_col)
-        center_wrap.setMinimumWidth(480)
+        # Center Column (Hero): Tabbed Studio (0: Bass Control | 1: On-Device EQ | 2: ANC & Headset)
+        self.center_stack = QStackedWidget()
 
-        # Right Column: Extras (DSP Bass Boost, 3D Sound) + Headset Settings + Voice + App
+        # Page 0: Bass Control (Live Spectrum + Mode & Fine-Tuning)
+        bass_page = QWidget()
+        bp_lay = QVBoxLayout(bass_page)
+        bp_lay.setContentsMargins(0, 0, 0, 0)
+        bp_lay.setSpacing(14)
+        bp_lay.addWidget(self._build_spectrum_card())
+        bp_lay.addWidget(self._build_tuning_card())
+        bp_lay.addStretch(1)
+        self.center_stack.addWidget(bass_page)
+
+        # Page 1: Dedicated On-Device EQ + 5-Band Custom Hardware PEQ Studio
+        eq_page = QWidget()
+        eqp_lay = QVBoxLayout(eq_page)
+        eqp_lay.setContentsMargins(0, 0, 0, 0)
+        eqp_lay.setSpacing(14)
+        eqp_lay.addWidget(self._build_on_device_eq_card())
+        eqp_lay.addStretch(1)
+        self.center_stack.addWidget(eq_page)
+
+        # Page 2: ANC / Stay-Aware + Multipoint + 12-Gesture Button Mapping
+        hs_page = QWidget()
+        hsp_lay = QVBoxLayout(hs_page)
+        hsp_lay.setContentsMargins(0, 0, 0, 0)
+        hsp_lay.setSpacing(14)
+        hsp_lay.addWidget(self._build_headset_settings_card())
+        hsp_lay.addStretch(1)
+        self.center_stack.addWidget(hs_page)
+
+        self.center_stack.setMinimumWidth(500)
+
+        # Right Column: Extras (DSP Bass Boost, 3D Sound) + Voice Control + Bass Presets
         right_col = QVBoxLayout()
         right_col.setSpacing(14)
         right_col.addWidget(self._build_extras_card())
-        right_col.addWidget(self._build_headset_settings_card())
         right_col.addWidget(self._build_voice_card())
-        right_col.addWidget(self._build_app_card())
+        right_col.addWidget(self._build_presets_card())
         right_col.addStretch(1)
         right_wrap = QWidget()
         right_wrap.setLayout(right_col)
         right_wrap.setMinimumWidth(285)
-        right_wrap.setMaximumWidth(340)
+        right_wrap.setMaximumWidth(330)
 
         bento.addWidget(left_wrap)
-        bento.addWidget(center_wrap, 1)
+        bento.addWidget(self.center_stack, 1)
         bento.addWidget(right_wrap)
 
         self.setCentralWidget(outer)
+
+    def _select_center_tab(self, idx: int) -> None:
+        self.center_stack.setCurrentIndex(idx)
+        for i, btn in enumerate(self.nav_buttons):
+            btn.setProperty("selectedBlue", i == idx)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
 
     def _card(self) -> QFrame:
         f = QFrame()
@@ -995,7 +1053,7 @@ class CrusherDesktopWindow(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         tray = QSystemTrayIcon(self)
-        tray.setIcon(self.style().standardIcon(QStyle.SP_MediaVolume))
+        tray.setIcon(self.app_icon)
         tray.setToolTip("Crusher ANC 2 Companion")
         menu = QMenu(self)
         self.tray_show_action = QAction("Show Window", self)
@@ -1025,6 +1083,84 @@ class CrusherDesktopWindow(QMainWindow):
     def _quit_app(self) -> None:
         self._force_quit = True
         self.close()
+
+    def _build_on_device_eq_card(self) -> QFrame:
+        card = self._card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
+
+        self.device_eq_lbl = QLabel("ON-DEVICE EQ")
+        self.device_eq_lbl.setObjectName("SectionTitle")
+        lay.addWidget(self.device_eq_lbl)
+
+        eq_row = QHBoxLayout()
+        eq_row.setSpacing(8)
+        self.device_eq_buttons: Dict[int, QPushButton] = {}
+        for idx, label in DEVICE_EQ_PRESETS:
+            b = QPushButton(label)
+            b.setObjectName("ModeTile")
+            b.clicked.connect(lambda _=False, i=idx: self._on_device_eq_clicked(i))
+            eq_row.addWidget(b, 1)
+            self.device_eq_buttons[idx] = b
+        lay.addLayout(eq_row)
+
+        # Dedicated 5-Band Custom Hardware PEQ Studio + Custom EQ Presets
+        self.custom_eq_box = QFrame()
+        self.custom_eq_box.setObjectName("InnerBox")
+        ceq_lay = QVBoxLayout(self.custom_eq_box)
+        ceq_lay.setContentsMargins(14, 12, 14, 12)
+        ceq_lay.setSpacing(10)
+
+        ceq_hdr = QHBoxLayout()
+        self.custom_eq_title_lbl = QLabel("Custom EQ (5-Band Headset DSP)")
+        self.custom_eq_title_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #E5E7EB; background: transparent;")
+        ceq_hdr.addWidget(self.custom_eq_title_lbl, 1)
+
+        self.custom_eq_flat_btn = QPushButton("Flatten")
+        self.custom_eq_flat_btn.setObjectName("Chip")
+        self.custom_eq_flat_btn.clicked.connect(self._on_flatten_custom_eq)
+        ceq_hdr.addWidget(self.custom_eq_flat_btn)
+
+        self.custom_eq_save_btn = QPushButton("+ Save")
+        self.custom_eq_save_btn.setObjectName("Chip")
+        self.custom_eq_save_btn.clicked.connect(self._on_save_custom_eq_preset)
+        ceq_hdr.addWidget(self.custom_eq_save_btn)
+        ceq_lay.addLayout(ceq_hdr)
+
+        self.custom_eq_sliders: List[QSlider] = []
+        self.custom_eq_val_labels: List[QLabel] = []
+        for b_idx, b_lbl in enumerate(("60 Hz", "250 Hz", "1 kHz", "4 kHz", "12 kHz")):
+            r = QHBoxLayout()
+            r.setSpacing(10)
+            fl = QLabel(b_lbl)
+            fl.setFixedWidth(48)
+            fl.setStyleSheet("font-family: Consolas; font-size: 11.5px; color: #7D828F; background: transparent;")
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(-24, 24)
+            sl.setValue(int(round(self.custom_eq_gains[b_idx] * 2.0)))
+            sl.valueChanged.connect(lambda val, i=b_idx: self._on_custom_eq_slider_moved(i, val / 2.0))
+            sl.sliderReleased.connect(self._on_custom_eq_commit_to_headset)
+            vl = QLabel(f"{self.custom_eq_gains[b_idx]:+.1f} dB")
+            vl.setFixedWidth(56)
+            vl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            vl.setStyleSheet("font-family: Consolas; font-size: 11.5px; font-weight: 600; color: #E5E7EB; background: transparent;")
+            r.addWidget(fl)
+            r.addWidget(sl, 1)
+            r.addWidget(vl)
+            ceq_lay.addLayout(r)
+            self.custom_eq_sliders.append(sl)
+            self.custom_eq_val_labels.append(vl)
+
+        ceq_lay.addWidget(self._hairline())
+
+        self.custom_eq_presets_grid = QGridLayout()
+        self.custom_eq_presets_grid.setSpacing(6)
+        ceq_lay.addLayout(self.custom_eq_presets_grid)
+        self._rebuild_custom_eq_preset_buttons()
+
+        lay.addWidget(self.custom_eq_box)
+        return card
 
     def _build_headset_settings_card(self) -> QFrame:
         card = self._card()
@@ -1081,77 +1217,7 @@ class CrusherDesktopWindow(QMainWindow):
         al_lay.addWidget(self.anc_level_slider)
         body.addWidget(self.anc_level_container)
 
-        # 2. On-Device EQ Presets
-        self.device_eq_lbl = QLabel("Kopfhörer-EQ (On-Device)")
-        self.device_eq_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
-        body.addWidget(self.device_eq_lbl)
-        eq_row = QHBoxLayout()
-        eq_row.setSpacing(6)
-        self.device_eq_buttons: Dict[int, QPushButton] = {}
-        for idx, label in DEVICE_EQ_PRESETS:
-            b = QPushButton(label)
-            b.setObjectName("Chip")
-            b.clicked.connect(lambda _=False, i=idx: self._on_device_eq_clicked(i))
-            eq_row.addWidget(b, 1)
-            self.device_eq_buttons[idx] = b
-        body.addLayout(eq_row)
-
-        # 2b. Custom 5-Band Hardware PEQ Editor + Custom EQ Presets
-        self.custom_eq_box = QFrame()
-        self.custom_eq_box.setObjectName("InnerBox")
-        ceq_lay = QVBoxLayout(self.custom_eq_box)
-        ceq_lay.setContentsMargins(12, 10, 12, 10)
-        ceq_lay.setSpacing(8)
-
-        ceq_hdr = QHBoxLayout()
-        self.custom_eq_title_lbl = QLabel("Custom EQ (5-Band Headset DSP)")
-        self.custom_eq_title_lbl.setStyleSheet("font-weight: 600; font-size: 11.5px; color: #D1D5DB; background: transparent;")
-        ceq_hdr.addWidget(self.custom_eq_title_lbl, 1)
-
-        self.custom_eq_flat_btn = QPushButton("Flatten")
-        self.custom_eq_flat_btn.setObjectName("Chip")
-        self.custom_eq_flat_btn.clicked.connect(self._on_flatten_custom_eq)
-        ceq_hdr.addWidget(self.custom_eq_flat_btn)
-
-        self.custom_eq_save_btn = QPushButton("+ Save")
-        self.custom_eq_save_btn.setObjectName("Chip")
-        self.custom_eq_save_btn.clicked.connect(self._on_save_custom_eq_preset)
-        ceq_hdr.addWidget(self.custom_eq_save_btn)
-        ceq_lay.addLayout(ceq_hdr)
-
-        self.custom_eq_sliders: List[QSlider] = []
-        self.custom_eq_val_labels: List[QLabel] = []
-        for b_idx, b_lbl in enumerate(("60 Hz", "250 Hz", "1 kHz", "4 kHz", "12 kHz")):
-            r = QHBoxLayout()
-            r.setSpacing(8)
-            fl = QLabel(b_lbl)
-            fl.setFixedWidth(44)
-            fl.setStyleSheet("font-family: Consolas; font-size: 11px; color: #7D828F; background: transparent;")
-            sl = QSlider(Qt.Horizontal)
-            sl.setRange(-24, 24)  # -12.0 .. +12.0 dB in 0.5 dB steps
-            sl.setValue(int(round(self.custom_eq_gains[b_idx] * 2.0)))
-            sl.valueChanged.connect(lambda val, i=b_idx: self._on_custom_eq_slider_moved(i, val / 2.0))
-            sl.sliderReleased.connect(self._on_custom_eq_commit_to_headset)
-            vl = QLabel(f"{self.custom_eq_gains[b_idx]:+.1f} dB")
-            vl.setFixedWidth(54)
-            vl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            vl.setStyleSheet("font-family: Consolas; font-size: 11px; font-weight: 600; color: #E5E7EB; background: transparent;")
-            r.addWidget(fl)
-            r.addWidget(sl, 1)
-            r.addWidget(vl)
-            ceq_lay.addLayout(r)
-            self.custom_eq_sliders.append(sl)
-            self.custom_eq_val_labels.append(vl)
-
-        self.custom_eq_presets_grid = QGridLayout()
-        self.custom_eq_presets_grid.setSpacing(5)
-        ceq_lay.addLayout(self.custom_eq_presets_grid)
-        self._rebuild_custom_eq_preset_buttons()
-
-        self.custom_eq_box.hide()
-        body.addWidget(self.custom_eq_box)
-
-        # 3. Multipoint Pairing Toggle
+        # 2. Multipoint Pairing Toggle
         mp_box = QFrame()
         mp_box.setObjectName("InnerBox")
         mp_row = QHBoxLayout(mp_box)
@@ -1988,7 +2054,6 @@ class CrusherDesktopWindow(QMainWindow):
             btn.setProperty("selectedOrange", sel)
             btn.style().unpolish(btn)
             btn.style().polish(btn)
-        self.custom_eq_box.setVisible(self.device_eq_idx == 4)
 
         self.multipoint_btn.setChecked(self.multipoint_enabled)
 
@@ -2235,6 +2300,7 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLESHEET)
     win = CrusherDesktopWindow()
+    app.setWindowIcon(win.app_icon)
     if start_minimized_arg or win.config.start_minimized:
         if win.tray_icon is not None and win.tray_icon.isVisible():
             win.hide()

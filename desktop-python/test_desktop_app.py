@@ -48,11 +48,11 @@ class TestDesktopCrusherApp(unittest.TestCase):
         self.assertEqual(parse_crusher_level_percent("level: 42"), 42)
         self.assertIsNone(parse_crusher_level_percent("OK"))
 
-        self.assertFalse(should_send_level(50, 10, 1.03, 1.00))
-        self.assertFalse(should_send_level(52, 50, 1.10, 1.00))
-        self.assertTrue(should_send_level(53, 50, 1.06, 1.00))
-        self.assertTrue(should_send_level(0, 2, 1.06, 1.00))
-        self.assertFalse(should_send_level(0, 0, 1.06, 1.00))
+        self.assertFalse(should_send_level(50, 10, 1.05, 1.00))
+        self.assertFalse(should_send_level(53, 50, 1.10, 1.00))
+        self.assertTrue(should_send_level(54, 50, 1.08, 1.00))
+        self.assertTrue(should_send_level(0, 2, 1.08, 1.00))
+        self.assertFalse(should_send_level(0, 0, 1.08, 1.00))
 
     def test_boost_engine_10_band_and_full_auto(self):
         cfg = BassEngineConfig(control_mode=BassControlMode.MANUAL, threshold_db=-35.0, attack_ms=20.0, release_ms=150.0)

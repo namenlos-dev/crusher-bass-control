@@ -652,9 +652,18 @@ class FrequencyBoostEngine:
 
         dt_ms = max(1.0, min(250.0, timestamp_ms - self._last_ts_ms))
         self._last_ts_ms = timestamp_ms
-        tau = max(1.0, attack_ms if raw_target > self._envelope else release_ms)
-        alpha = 1.0 - math.exp(-dt_ms / tau)
-        self._envelope += alpha * (raw_target - self._envelope)
+        # Enforce a gentle 18 ms minimum attack constant to prevent abrupt 0->100 haptic step clicks
+        eff_tau = max(18.0, attack_ms) if raw_target > self._envelope else max(25.0, release_ms)
+        alpha = 1.0 - math.exp(-dt_ms / eff_tau)
+        next_val = self._envelope + alpha * (raw_target - self._envelope)
+        # Slew-rate limit extreme instantaneous step jumps (prevents transducer crackle on sudden hits)
+        max_step = max(25.0, dt_ms * 0.95)
+        delta = next_val - self._envelope
+        if delta > max_step:
+            next_val = self._envelope + max_step
+        elif delta < -max_step:
+            next_val = self._envelope - max_step
+        self._envelope = next_val
         if raw_target == 0.0 and self._envelope < 0.75:
             self._envelope = 0.0
         self._envelope = max(0.0, min(100.0, self._envelope))
