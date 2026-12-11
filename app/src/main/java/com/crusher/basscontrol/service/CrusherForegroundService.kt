@@ -11,7 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
-import android.media.audiofx.Virtualizer
+import android.media.Spatializer
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -70,8 +70,6 @@ class CrusherForegroundService : Service() {
     private var voiceEngine: SkullVoiceEngine? = null
     private var voiceExecutor: VoiceCommandExecutor? = null
     private var voiceFeedback: VoiceFeedbackManager? = null
-    @Suppress("DEPRECATION")
-    private var spatialVirtualizer: Virtualizer? = null
     @Volatile
     private var isVoicePipelineRunning = false
 
@@ -295,6 +293,11 @@ class CrusherForegroundService : Service() {
         syncSpatial3dEffect()
 
         serviceScope.launch {
+            // Ensure saved voice-control preference is restored even if started via ACL_CONNECTED receiver
+            val savedVoice = (application as CrusherApplication).presetRepository.voiceControlEnabled.first()
+            if (savedVoice && !controller.voiceControlEnabled.value) {
+                controller.setVoiceControlEnabled(true)
+            }
             val connected = controller.bluetoothManager.connect()
             Log.d(TAG, "Bluetooth connect result: $connected")
             if (connected) {
@@ -439,38 +442,30 @@ class CrusherForegroundService : Service() {
         audioCapture?.start()
     }
 
-    @Suppress("DEPRECATION")
+    /**
+     * Queries the standard Android Spatializer API (API 32+, OEM-agnostic) and reports
+     * live OS Spatial Audio status to the UI without using the deprecated Virtualizer class.
+     */
     private fun syncSpatial3dEffect() {
-        val want3d = controller.boostEngine.getConfig().spatial3dEnabled
-        if (!want3d) {
-            releaseSpatial3dEffect()
-            return
-        }
-        try {
-            val v = spatialVirtualizer ?: Virtualizer(0, 0).also { spatialVirtualizer = it }
-            if (v.strengthSupported) {
-                v.setStrength(800.toShort())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
+            try {
+                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val spatializer = audioManager.spatializer
+                val available = spatializer.immersiveAudioLevel != Spatializer.SPATIALIZER_IMMERSIVE_LEVEL_NONE &&
+                    spatializer.isAvailable
+                val active = available && spatializer.isEnabled
+                controller.setSystemSpatialAudioState(available = available, enabled = active)
+                Log.d(TAG, "Android Spatializer status: available=$available, enabled=$active")
+            } catch (e: Exception) {
+                Log.w(TAG, "Spatializer query failed: ${e.message}")
+                controller.setSystemSpatialAudioState(available = false, enabled = false)
             }
-            v.enabled = true
-            Log.d(TAG, "Android 3D Sound Virtualizer enabled (strength=800)")
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to enable Android 3D Sound Virtualizer: ${e.message}")
-            releaseSpatial3dEffect()
+        } else {
+            controller.setSystemSpatialAudioState(available = false, enabled = false)
         }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun releaseSpatial3dEffect() {
-        try {
-            spatialVirtualizer?.enabled = false
-            spatialVirtualizer?.release()
-        } catch (_: Exception) {
-        }
-        spatialVirtualizer = null
     }
 
     private fun stopSessionAndSelf() {
-        releaseSpatial3dEffect()
         audioCapture?.stop()
         audioCapture = null
         controller.boostEngine.resetEnvelope()
@@ -601,7 +596,6 @@ class CrusherForegroundService : Service() {
             }
             isTrackReceiverRegistered = false
         }
-        releaseSpatial3dEffect()
         audioCapture?.stop()
         audioCapture = null
         voiceEngine?.release()

@@ -74,6 +74,15 @@ class CrusherServiceController(context: Context) {
     private val _lastVoiceCommand = MutableStateFlow<String?>(null)
     val lastVoiceCommand: StateFlow<String?> = _lastVoiceCommand.asStateFlow()
 
+    private val _systemSpatialAudio = MutableStateFlow(false to false) // (available, enabled)
+    val systemSpatialAudio: StateFlow<Pair<Boolean, Boolean>> = _systemSpatialAudio.asStateFlow()
+
+    internal fun setSystemSpatialAudioState(available: Boolean, enabled: Boolean) {
+        _systemSpatialAudio.value = available to enabled
+    }
+
+    fun isCrusherAlreadyConnected(): Boolean = bluetoothManager.isCrusherAlreadyConnected()
+
     private val _voiceConfigUpdates = MutableSharedFlow<Pair<BassEngineConfig, String?>>(extraBufferCapacity = 4)
     val voiceConfigUpdates: SharedFlow<Pair<BassEngineConfig, String?>> = _voiceConfigUpdates.asSharedFlow()
 

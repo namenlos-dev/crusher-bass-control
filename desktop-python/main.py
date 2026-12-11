@@ -339,7 +339,9 @@ class CrusherDesktopWindow(QMainWindow):
         self.active_preset_id: Optional[str] = self.storage.load_active_preset_id()
         self.is_paused = False
         self.latest_frame: Optional[EngineAnalysisFrame] = None
-        self.voice_enabled = False
+        self.voice_enabled = self.storage.load_voice_control_enabled()
+        self._user_manually_disconnected: bool = False
+        self._auto_connect_busy: bool = False
         self.last_voice_cmd: str = ""
         self.anc_mode: str = "anc"
         self.anc_level_pct: int = 100
@@ -402,6 +404,12 @@ class CrusherDesktopWindow(QMainWindow):
         self._ui_timer = QTimer(self)
         self._ui_timer.timeout.connect(self._tick_ui)
         self._ui_timer.start(33)
+
+        # Auto-connect on startup & periodically while disconnected (unless user manually disconnected)
+        self._auto_connect_timer = QTimer(self)
+        self._auto_connect_timer.timeout.connect(self._try_auto_connect)
+        self._auto_connect_timer.start(12000)
+        QTimer.singleShot(1200, self._try_auto_connect)
 
     # ------------------------------------------------------------------ UI setup
     def _build_ui(self) -> None:
@@ -1411,10 +1419,32 @@ class CrusherDesktopWindow(QMainWindow):
                 self.signals.bt_state.emit("error", s["status_not_found"])
         threading.Thread(target=_scan, daemon=True).start()
 
+    def _try_auto_connect(self) -> None:
+        if self._user_manually_disconnected or self.bt.is_connected or self._auto_connect_busy:
+            return
+        self._auto_connect_busy = True
+        saved_mac = self.mac_input.text().strip()
+
+        def _worker():
+            try:
+                target_mac = saved_mac
+                if not target_mac:
+                    found = discover_paired_crusher_devices()
+                    if found:
+                        target_mac = found[0].mac
+                if target_mac and not self.bt.is_connected and not self._user_manually_disconnected:
+                    self.bt.connect(target_mac)
+            finally:
+                self._auto_connect_busy = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _on_connect_toggle(self) -> None:
         if self.bt.is_connected:
+            self._user_manually_disconnected = True
             threading.Thread(target=self.bt.disconnect, daemon=True).start()
             return
+        self._user_manually_disconnected = False
         mac = self.mac_input.text().strip()
         if mac:
             self.storage.save_last_mac(mac)
@@ -1601,9 +1631,11 @@ class CrusherDesktopWindow(QMainWindow):
     # ------------------------------------------------------------------ Voice Control
     def _on_voice_toggle(self) -> None:
         if self.voice_enabled:
+            self.storage.save_voice_control_enabled(False)
             self._stop_voice_pipeline()
             return
 
+        self.storage.save_voice_control_enabled(True)
         if not self.vosk_manager.is_ready():
             self.voice_dl_bar.show()
             self.voice_toggle_btn.setEnabled(False)
@@ -2187,6 +2219,7 @@ class CrusherDesktopWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._ui_timer.stop()
+        self._auto_connect_timer.stop()
         self.audio.stop()
         self._stop_voice_pipeline()
         self.spatial_audio.cleanup()

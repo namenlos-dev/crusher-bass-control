@@ -50,6 +50,15 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice|microphone" />
 
+        <receiver
+            android:name=".service.CrusherAutoConnectReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>

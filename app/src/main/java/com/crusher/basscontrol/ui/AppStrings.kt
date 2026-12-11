@@ -78,7 +78,17 @@ data class AppStrings(
     val spatial3dDesc: String,
     val customEqTitle: String,
     val btnFlatten: String,
-    val saveEqPresetDialogTitle: String
+    val saveEqPresetDialogTitle: String,
+    val btnBack: String,
+    val tileBassControl: String,
+    val tileOnDeviceEq: String,
+    val tileAncHeadset: String,
+    val tileVoiceControl: String,
+    val tileExtras: String,
+    val tilePresets: String,
+    val btnSystemSoundSettings: String,
+    val spatialSystemActive: String,
+    val spatialSystemHint: String
 ) {
     fun wheelActionLabel(action: CrusherWheelAction): String = when (action) {
         CrusherWheelAction.CYCLE_AUTO_PROFILES -> wheelActionModes
@@ -176,10 +186,20 @@ data class AppStrings(
             dspBassBoostTitle = "DSP Bass Boost",
             dspBassBoostDesc = "Digitaler Bass-Lift im Headset-Chip, separat vom Haptik-Regler.",
             spatial3dTitle = "3D Sound",
-            spatial3dDesc = "Breiteres Stereobild & räumlicher Klang (Android Virtualizer).",
+            spatial3dDesc = "Breiteres Haptik-Raumgefühl & Android Spatial Audio Status.",
             customEqTitle = "Custom-EQ (5-Band Headset-DSP)",
             btnFlatten = "Zurücksetzen",
-            saveEqPresetDialogTitle = "Custom-EQ Preset speichern"
+            saveEqPresetDialogTitle = "Custom-EQ Preset speichern",
+            btnBack = "Zurück",
+            tileBassControl = "Bass Control",
+            tileOnDeviceEq = "On-Device EQ",
+            tileAncHeadset = "ANC & Headset",
+            tileVoiceControl = "Sprachsteuerung",
+            tileExtras = "Extras",
+            tilePresets = "Presets",
+            btnSystemSoundSettings = "System-Klangeinstellungen öffnen",
+            spatialSystemActive = "Android Spatial Audio aktiv",
+            spatialSystemHint = "System-Spatial-Audio / Dolby Atmos in den Android-Toneinstellungen steuerbar"
         )
 
         val EN = AppStrings(
@@ -253,10 +273,20 @@ data class AppStrings(
             dspBassBoostTitle = "DSP Bass Boost",
             dspBassBoostDesc = "Digital lift in the headset chip, separate from the Sensory Bass slider.",
             spatial3dTitle = "3D Sound",
-            spatial3dDesc = "Wider stereo image, more out-of-head (Android Virtualizer).",
+            spatial3dDesc = "Wider haptic soundstage & Android Spatial Audio status.",
             customEqTitle = "Custom EQ (5-Band Headset DSP)",
             btnFlatten = "Flatten",
-            saveEqPresetDialogTitle = "Save Custom EQ Preset"
+            saveEqPresetDialogTitle = "Save Custom EQ Preset",
+            btnBack = "Back",
+            tileBassControl = "Bass Control",
+            tileOnDeviceEq = "On-Device EQ",
+            tileAncHeadset = "ANC & Headset",
+            tileVoiceControl = "Voice Control",
+            tileExtras = "Extras",
+            tilePresets = "Presets",
+            btnSystemSoundSettings = "Open System Sound Settings",
+            spatialSystemActive = "Android Spatial Audio active",
+            spatialSystemHint = "Manage OS Spatial Audio / Dolby Atmos in Android Sound Settings"
         )
 
         val ES = AppStrings(
@@ -330,10 +360,20 @@ data class AppStrings(
             dspBassBoostTitle = "DSP Bass Boost",
             dspBassBoostDesc = "Realce digital de graves en el chip del auricular, aparte del deslizador háptico.",
             spatial3dTitle = "Sonido 3D",
-            spatial3dDesc = "Imagen estéreo más amplia y envolvente (Android Virtualizer).",
+            spatial3dDesc = "Escenario háptico más amplio y estado de Audio Espacial Android.",
             customEqTitle = "EQ Personalizado (5 Bandas DSP)",
             btnFlatten = "Restablecer",
-            saveEqPresetDialogTitle = "Guardar Preset de EQ"
+            saveEqPresetDialogTitle = "Guardar Preset de EQ",
+            btnBack = "Atrás",
+            tileBassControl = "Control de Graves",
+            tileOnDeviceEq = "EQ del Auricular",
+            tileAncHeadset = "ANC y Auricular",
+            tileVoiceControl = "Control por Voz",
+            tileExtras = "Extras",
+            tilePresets = "Presets",
+            btnSystemSoundSettings = "Abrir Ajustes de Sonido",
+            spatialSystemActive = "Audio Espacial Android activo",
+            spatialSystemHint = "Gestiona Audio Espacial / Dolby Atmos en los ajustes de Android"
         )
 
         val FR = AppStrings(
@@ -407,10 +447,20 @@ data class AppStrings(
             dspBassBoostTitle = "DSP Bass Boost",
             dspBassBoostDesc = "Amplification numérique des basses dans la puce du casque, séparée du curseur haptique.",
             spatial3dTitle = "Son 3D",
-            spatial3dDesc = "Image stéréo élargie et plus immersive (Android Virtualizer).",
+            spatial3dDesc = "Scène haptique élargie et état Audio Spatial Android.",
             customEqTitle = "EQ Personnalisé (5 Bandes DSP)",
             btnFlatten = "Réinitialiser",
-            saveEqPresetDialogTitle = "Enregistrer le préréglage EQ"
+            saveEqPresetDialogTitle = "Enregistrer le préréglage EQ",
+            btnBack = "Retour",
+            tileBassControl = "Contrôle Basses",
+            tileOnDeviceEq = "EQ du Casque",
+            tileAncHeadset = "ANC & Casque",
+            tileVoiceControl = "Commande Vocale",
+            tileExtras = "Extras",
+            tilePresets = "Préréglages",
+            btnSystemSoundSettings = "Ouvrir Paramètres Audio",
+            spatialSystemActive = "Audio Spatial Android actif",
+            spatialSystemHint = "Gérez l'Audio Spatial / Dolby Atmos dans les paramètres Android"
         )
     }
 }

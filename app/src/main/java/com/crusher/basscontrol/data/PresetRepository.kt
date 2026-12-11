@@ -3,6 +3,7 @@ package com.crusher.basscontrol.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -30,6 +31,7 @@ class PresetRepository(private val context: Context) {
         val CUSTOM_EQ_PRESETS = stringPreferencesKey("custom_eq_presets_json")
         val CUSTOM_EQ_GAINS = stringPreferencesKey("custom_eq_gains_json")
         val ACTIVE_CUSTOM_EQ_PRESET_ID = stringPreferencesKey("active_custom_eq_preset_id")
+        val VOICE_CONTROL_ENABLED = booleanPreferencesKey("voice_control_enabled")
     }
 
     val allPresets: Flow<List<BassPreset>> = context.crusherDataStore.data.map { prefs ->
@@ -159,6 +161,16 @@ class PresetRepository(private val context: Context) {
 
     val activeCustomEqPresetId: Flow<String?> = context.crusherDataStore.data.map { prefs ->
         prefs[Keys.ACTIVE_CUSTOM_EQ_PRESET_ID]
+    }
+
+    val voiceControlEnabled: Flow<Boolean> = context.crusherDataStore.data.map { prefs ->
+        prefs[Keys.VOICE_CONTROL_ENABLED] ?: false
+    }
+
+    suspend fun saveVoiceControlEnabled(enabled: Boolean) {
+        context.crusherDataStore.edit { prefs ->
+            prefs[Keys.VOICE_CONTROL_ENABLED] = enabled
+        }
     }
 
     suspend fun saveCustomEqGains(gainsDb: List<Float>, presetId: String? = null) {

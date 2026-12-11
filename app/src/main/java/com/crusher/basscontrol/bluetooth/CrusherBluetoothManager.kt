@@ -769,6 +769,24 @@ class CrusherBluetoothManager(
         _headsetSettings.value = _headsetSettings.value.copy(isRaceConnected = false)
     }
 
+    /**
+     * Checks whether a paired Crusher ANC 2 headset is currently connected via Bluetooth ACL/A2DP.
+     */
+    @SuppressLint("MissingPermission")
+    fun isCrusherAlreadyConnected(): Boolean {
+        val paired = findPairedCrusherDevices()
+        for (dev in paired) {
+            val connected = try {
+                val method = dev.javaClass.getMethod("isConnected")
+                (method.invoke(dev) as? Boolean) == true
+            } catch (_: Exception) {
+                false
+            }
+            if (connected) return true
+        }
+        return false
+    }
+
     fun setAncMode(mode: AncMode) {
         if (_connectionState.value !is BluetoothConnectionState.Connected) return
         val cmd = when (mode) {

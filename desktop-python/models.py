@@ -321,6 +321,13 @@ class PresetStorage:
         self._data["last_mac"] = mac.strip().upper()
         self._save()
 
+    def load_voice_control_enabled(self) -> bool:
+        return bool(self._data.get("voice_control_enabled", False))
+
+    def save_voice_control_enabled(self, enabled: bool) -> None:
+        self._data["voice_control_enabled"] = bool(enabled)
+        self._save()
+
     def list_presets(self) -> List[BassPreset]:
         custom: List[BassPreset] = []
         for item in self._data.get("custom_presets", []):

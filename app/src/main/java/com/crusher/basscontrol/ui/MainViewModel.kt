@@ -62,7 +62,9 @@ data class CrusherUiState(
     val headsetSettings: HeadsetSettingsState = HeadsetSettingsState(),
     val customEqGainsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
     val customEqPresets: List<CustomEqPreset> = DefaultCustomEqPresets.all,
-    val activeCustomEqPresetId: String? = null
+    val activeCustomEqPresetId: String? = null,
+    val systemSpatialAvailable: Boolean = false,
+    val systemSpatialEnabled: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -76,6 +78,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _customEqGains = MutableStateFlow(listOf(0f, 0f, 0f, 0f, 0f))
     private val _activeCustomEqPresetId = MutableStateFlow<String?>(null)
     private var prevEqBeforeDsp: DeviceEqPreset = DeviceEqPreset.MUSIC
+    private var userManuallyDisconnected: Boolean = false
     private var persistJob: Job? = null
 
     init {
@@ -84,11 +87,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val savedPresetId = repository.activePresetId.first()
             val savedCustomGains = repository.savedCustomEqGains.first()
             val savedCustomEqId = repository.activeCustomEqPresetId.first()
+            val savedVoiceEnabled = repository.voiceControlEnabled.first()
             _config.value = savedConfig
             _activePresetId.value = savedPresetId
             _customEqGains.value = savedCustomGains
             _activeCustomEqPresetId.value = savedCustomEqId
             controller.updateEngineConfig(savedConfig)
+            if (savedVoiceEnabled && controller.voskModelManager.isModelReady()) {
+                controller.setVoiceControlEnabled(true)
+            }
         }
 
         // Keep UI & DataStore synced when a voice command or Crusher Wheel changes the bass mode/preset
@@ -165,11 +172,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = CrusherUiState()
     )
 
-    val uiState: StateFlow<CrusherUiState> = combine(baseUiState, customEqFlow) { base, (gains, eqPresets, eqActiveId) ->
+    val uiState: StateFlow<CrusherUiState> = combine(
+        baseUiState,
+        customEqFlow,
+        controller.systemSpatialAudio
+    ) { base, (gains, eqPresets, eqActiveId), (spAvail, spEnabled) ->
         base.copy(
             customEqGainsDb = gains,
             customEqPresets = eqPresets,
-            activeCustomEqPresetId = eqActiveId
+            activeCustomEqPresetId = eqActiveId,
+            systemSpatialAvailable = spAvail,
+            systemSpatialEnabled = spEnabled
         )
     }.stateIn(
         scope = viewModelScope,
@@ -177,12 +190,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = CrusherUiState()
     )
 
+    fun tryAutoConnectIfCrusherConnected() {
+        if (userManuallyDisconnected) return
+        if (controller.isServiceRunning.value) return
+        if (controller.connectionState.value is BluetoothConnectionState.Connected ||
+            controller.connectionState.value is BluetoothConnectionState.Connecting
+        ) return
+        if (controller.isCrusherAlreadyConnected()) {
+            onConnectClick()
+        }
+    }
+
     fun onConnectClick() {
+        userManuallyDisconnected = false
         controller.updateEngineConfig(_config.value)
         controller.startAndConnect()
     }
 
     fun onDisconnectClick() {
+        userManuallyDisconnected = true
         controller.disconnectAndStop()
     }
 
@@ -191,6 +217,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onToggleVoiceControl(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.saveVoiceControlEnabled(enabled)
+        }
         if (enabled && !controller.voskModelManager.isModelReady()) {
             onDownloadVoiceModel(autoEnableAfterDownload = true)
             return
