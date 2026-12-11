@@ -28,11 +28,59 @@ from models import (
     SPECTRUM_MIN_HZ,
 )
 
-BG_CANVAS = QColor("#000000")
-GRID_COLOR = QColor("#161B24")
-ACCENT_ORANGE = QColor("#FF7A00")
-ACCENT_BLUE = QColor("#2997FF")
-THRESHOLD_AMBER = QColor("#FFB732")
+BG_CANVAS = QColor("#0C0D10")
+GRID_COLOR = QColor("#1A1C21")
+ACCENT_SILVER = QColor("#ECEEF2")
+ACCENT_SILVER_DIM = QColor("#8D93A0")
+ACCENT_EMERALD = QColor("#34D399")
+THRESHOLD_AMBER = QColor("#D4A359")
+
+
+class HapticRingGauge(QWidget):
+    """Circular metallic ring gauge (inspired by EVO Companion battery ring) showing live 0..100% haptic output."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(96, 96)
+        self._level: int = 0
+        self._connected: bool = False
+
+    def set_level(self, level: int, connected: bool = True) -> None:
+        self._level = max(0, min(100, int(level)))
+        self._connected = connected
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        margin = 8.0
+        rect = QRectF(margin, margin, self.width() - 2 * margin, self.height() - 2 * margin)
+
+        # Background track ring
+        p.setPen(QPen(QColor("#23262C"), 6.0, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(rect)
+
+        # Active metallic arc
+        if self._level > 0:
+            span = -int(round((self._level / 100.0) * 360.0 * 16.0))
+            arc_color = QColor("#ECEEF2") if self._connected else QColor("#6B7280")
+            p.setPen(QPen(QColor(236, 238, 242, 48), 11.0, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(rect, 90 * 16, span)
+            p.setPen(QPen(arc_color, 6.0, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(rect, 90 * 16, span)
+
+        # Center text
+        p.setPen(QColor("#F3F4F6"))
+        f_val = QFont("Segoe UI", 16, QFont.Bold)
+        p.setFont(f_val)
+        p.drawText(QRectF(0, 22, self.width(), 28), Qt.AlignCenter, f"{self._level}%")
+
+        p.setPen(QColor("#717682"))
+        f_sub = QFont("Segoe UI", 7, QFont.DemiBold)
+        f_sub.setLetterSpacing(QFont.AbsoluteSpacing, 1.2)
+        p.setFont(f_sub)
+        p.drawText(QRectF(0, 52, self.width(), 16), Qt.AlignCenter, "HAPTIC")
 
 
 class SpectrumCurveCanvas(QWidget):
@@ -163,7 +211,7 @@ class SpectrumCurveCanvas(QWidget):
 
         bg_rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
         painter.setBrush(BG_CANVAS)
-        painter.setPen(QPen(QColor("#222936"), 1.0))
+        painter.setPen(QPen(QColor("#23252A"), 1.0))
         painter.drawRoundedRect(bg_rect, 12.0, 12.0)
 
         rect = self._plot_rect()
@@ -180,7 +228,7 @@ class SpectrumCurveCanvas(QWidget):
             x = self._freq_to_x(pt.frequency_hz, rect)
             painter.drawLine(QPointF(x, rect.top()), QPointF(x, plot_bottom))
 
-        # 3. Real-time FFT spectrum bars (Blue below threshold, Orange when triggering)
+        # 3. Real-time FFT spectrum bars (Muted slate below threshold, glowing Platinum when triggering)
         if self._spectrum:
             count = len(self._spectrum)
             for i, b in enumerate(self._spectrum):
@@ -190,23 +238,23 @@ class SpectrumCurveCanvas(QWidget):
                     if i < count - 1
                     else rect.right()
                 )
-                bar_w = max(2.5, min(14.0, (next_x - x) * 0.78))
+                bar_w = max(2.5, min(12.0, (next_x - x) * 0.72))
                 bar_h = max(1.5, b.normalized_level * rect.height())
                 bar_top = plot_bottom - bar_h
 
                 grad = QLinearGradient(0, bar_top, 0, plot_bottom)
                 if b.is_triggering:
-                    grad.setColorAt(0.0, ACCENT_ORANGE)
-                    grad.setColorAt(1.0, QColor(255, 122, 0, 55))
+                    grad.setColorAt(0.0, QColor(244, 245, 247, 215))
+                    grad.setColorAt(1.0, QColor(200, 206, 216, 28))
                 else:
-                    grad.setColorAt(0.0, QColor(41, 151, 255, 210))
-                    grad.setColorAt(1.0, QColor(41, 151, 255, 35))
+                    grad.setColorAt(0.0, QColor(113, 118, 130, 115))
+                    grad.setColorAt(1.0, QColor(113, 118, 130, 18))
 
                 painter.setPen(Qt.NoPen)
                 painter.setBrush(QBrush(grad))
-                painter.drawRoundedRect(QRectF(x - bar_w / 2.0, bar_top, bar_w, bar_h), 3.0, 3.0)
+                painter.drawRoundedRect(QRectF(x - bar_w / 2.0, bar_top, bar_w, bar_h), 2.5, 2.5)
 
-        # 4. 10-Band Boost Curve + translucent Orange fill
+        # 4. 10-Band Boost Curve (Glowing Silver-White Platinum curve matching EVO Companion)
         editing_boost = self._edit_target == "boost"
         if self._control_points:
             curve = QPainterPath()
@@ -230,15 +278,19 @@ class SpectrumCurveCanvas(QWidget):
             fill.closeSubpath()
 
             fill_grad = QLinearGradient(0, rect.top(), 0, plot_bottom)
-            fill_grad.setColorAt(0.0, QColor(255, 122, 0, 68 if editing_boost else 32))
-            fill_grad.setColorAt(1.0, QColor(255, 122, 0, 5))
+            fill_grad.setColorAt(0.0, QColor(235, 238, 244, 48 if editing_boost else 20))
+            fill_grad.setColorAt(1.0, QColor(235, 238, 244, 2))
             painter.setPen(Qt.NoPen)
             painter.setBrush(QBrush(fill_grad))
             painter.drawPath(fill)
 
             painter.setBrush(Qt.NoBrush)
-            boost_pen_color = ACCENT_ORANGE if editing_boost else QColor(255, 122, 0, 145)
-            painter.setPen(QPen(boost_pen_color, 2.4 if editing_boost else 1.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            if editing_boost:
+                # Outer soft white glow
+                painter.setPen(QPen(QColor(255, 255, 255, 42), 7.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                painter.drawPath(curve)
+            boost_pen_color = ACCENT_SILVER if editing_boost else QColor(220, 224, 232, 110)
+            painter.setPen(QPen(boost_pen_color, 2.2 if editing_boost else 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             painter.drawPath(curve)
 
             if editing_boost:
@@ -248,12 +300,15 @@ class SpectrumCurveCanvas(QWidget):
                     active = idx == self._active_idx
 
                     painter.setPen(Qt.NoPen)
-                    painter.setBrush(QColor(255, 122, 0, 115 if active else 55))
-                    painter.drawEllipse(QPointF(px, py), 12.0 if active else 7.5, 12.0 if active else 7.5)
-                    painter.setBrush(QColor("#FFFFFF"))
-                    painter.drawEllipse(QPointF(px, py), 5.2 if active else 4.0, 5.2 if active else 4.0)
-                    painter.setBrush(ACCENT_ORANGE)
-                    painter.drawEllipse(QPointF(px, py), 2.8 if active else 2.2, 2.8 if active else 2.2)
+                    if active:
+                        painter.setBrush(QColor(255, 255, 255, 65))
+                        painter.drawEllipse(QPointF(px, py), 12.0, 12.0)
+                        painter.setBrush(QColor("#F4F5F7"))
+                        painter.drawEllipse(QPointF(px, py), 6.5, 6.5)
+                    else:
+                        painter.setBrush(QColor("#1F2127"))
+                        painter.setPen(QPen(QColor("#8D93A0"), 1.3))
+                        painter.drawEllipse(QPointF(px, py), 5.0, 5.0)
 
         # 5. 10-Point Multipoint Threshold Curve (Dashed Amber/Blue with handles in Threshold-Edit mode)
         editing_thr = self._edit_target == "threshold"
@@ -272,9 +327,9 @@ class SpectrumCurveCanvas(QWidget):
             last_ty = self._db_to_y(self._threshold_points[-1].boost_percent, rect)
             thr_path.lineTo(end_x, last_ty)
 
-            thr_color = ACCENT_BLUE if editing_thr else THRESHOLD_AMBER
+            thr_color = ACCENT_SILVER if editing_thr else THRESHOLD_AMBER
             painter.setBrush(Qt.NoBrush)
-            painter.setPen(QPen(thr_color, 2.4 if editing_thr else 1.8, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
+            painter.setPen(QPen(thr_color, 2.2 if editing_thr else 1.6, Qt.DashLine, Qt.RoundCap, Qt.RoundJoin))
             painter.drawPath(thr_path)
 
             for idx, pt in enumerate(self._threshold_points):
@@ -284,16 +339,19 @@ class SpectrumCurveCanvas(QWidget):
 
                 if editing_thr:
                     painter.setPen(Qt.NoPen)
-                    painter.setBrush(QColor(41, 151, 255, 120 if active else 60))
-                    painter.drawEllipse(QPointF(px, py), 12.0 if active else 7.5, 12.0 if active else 7.5)
-                    painter.setBrush(QColor("#FFFFFF"))
-                    painter.drawEllipse(QPointF(px, py), 5.2 if active else 4.0, 5.2 if active else 4.0)
-                    painter.setBrush(ACCENT_BLUE)
-                    painter.drawEllipse(QPointF(px, py), 2.8 if active else 2.2, 2.8 if active else 2.2)
+                    if active:
+                        painter.setBrush(QColor(255, 255, 255, 70))
+                        painter.drawEllipse(QPointF(px, py), 12.0, 12.0)
+                        painter.setBrush(QColor("#F4F5F7"))
+                        painter.drawEllipse(QPointF(px, py), 6.2, 6.2)
+                    else:
+                        painter.setBrush(QColor("#1F2127"))
+                        painter.setPen(QPen(THRESHOLD_AMBER, 1.4))
+                        painter.drawEllipse(QPointF(px, py), 5.0, 5.0)
                 else:
                     painter.setPen(Qt.NoPen)
                     painter.setBrush(THRESHOLD_AMBER)
-                    painter.drawEllipse(QPointF(px, py), 2.8, 2.8)
+                    painter.drawEllipse(QPointF(px, py), 2.5, 2.5)
 
         # 6. Top-left badges
         badge_font = QFont("Consolas", 9, QFont.Bold)
@@ -305,10 +363,10 @@ class SpectrumCurveCanvas(QWidget):
         else:
             thr_text = f"THR {round(self._avg_threshold_db)} dB"
         thr_w = painter.fontMetrics().horizontalAdvance(thr_text) + 14.0
-        self._draw_pill(painter, 12.0, 10.0, thr_text, THRESHOLD_AMBER, QColor(0, 0, 0, 210))
+        self._draw_pill(painter, 12.0, 10.0, thr_text, THRESHOLD_AMBER, QColor(14, 15, 18, 225))
 
         if self._is_full_auto and self._signature_label:
-            self._draw_pill(painter, 18.0 + thr_w, 10.0, self._signature_label, ACCENT_BLUE, QColor(6, 22, 38, 220))
+            self._draw_pill(painter, 18.0 + thr_w, 10.0, self._signature_label, ACCENT_SILVER, QColor(24, 26, 32, 230))
 
         # Active drag tooltip top-right
         active_pts = self._active_points()
@@ -316,10 +374,10 @@ class SpectrumCurveCanvas(QWidget):
             pt = active_pts[self._active_idx]
             if editing_thr:
                 tip = f"THR {round(pt.frequency_hz)} Hz → {round(pt.boost_percent)} dB"
-                self._draw_pill(painter, self.width() - painter.fontMetrics().horizontalAdvance(tip) - 30.0, 10.0, tip, QColor("#000000"), ACCENT_BLUE)
+                self._draw_pill(painter, self.width() - painter.fontMetrics().horizontalAdvance(tip) - 30.0, 10.0, tip, QColor("#0A0B0D"), THRESHOLD_AMBER)
             else:
                 tip = f"{round(pt.frequency_hz)} Hz → {round(pt.boost_percent)}%"
-                self._draw_pill(painter, self.width() - painter.fontMetrics().horizontalAdvance(tip) - 30.0, 10.0, tip, QColor("#000000"), ACCENT_ORANGE)
+                self._draw_pill(painter, self.width() - painter.fontMetrics().horizontalAdvance(tip) - 30.0, 10.0, tip, QColor("#0A0B0D"), ACCENT_SILVER)
 
     def _draw_pill(
         self,

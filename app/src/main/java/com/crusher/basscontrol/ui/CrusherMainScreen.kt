@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -64,6 +65,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -133,7 +136,56 @@ fun CrusherMainScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Header: Connection status, Language picker, Connect/Disconnect, Pause/Resume & Live Level Badge
+        // 0. Top Companion Bar (EVO Companion inspired)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "CRUSHER ANC 2",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.8.sp,
+                    color = CrusherColors.TextPrimary
+                )
+                Text(
+                    text = "Companion",
+                    fontSize = 13.sp,
+                    color = CrusherColors.TextMuted
+                )
+            }
+            val isConn = state.connectionState is BluetoothConnectionState.Connected
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isConn) CrusherColors.ConnectedGreenBg else CrusherColors.Surface)
+                    .border(
+                        1.dp,
+                        if (isConn) CrusherColors.ConnectedGreenBorder else CrusherColors.Border,
+                        RoundedCornerShape(14.dp)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (isConn) "● CONNECTED" else "● STANDBY",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.sp,
+                    color = if (isConn) CrusherColors.ConnectedGreen else CrusherColors.TextSecondary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        // 1. Header: Connection status, Language picker, Connect/Disconnect, Pause/Resume & Live Level Ring
         HeaderCard(
             connectionState = state.connectionState,
             lastSentLevel = state.lastSentLevel,
@@ -306,8 +358,8 @@ private fun HeaderCard(
     val statusColor by animateColorAsState(
         targetValue = when (connectionState) {
             is BluetoothConnectionState.Connected ->
-                if (isPaused) CrusherColors.AccentOrange else CrusherColors.AccentBlue
-            is BluetoothConnectionState.Connecting -> CrusherColors.AccentOrange
+                if (isPaused) CrusherColors.ThresholdAmber else CrusherColors.ConnectedGreen
+            is BluetoothConnectionState.Connecting -> CrusherColors.ThresholdAmber
             is BluetoothConnectionState.Error -> Color(0xFFFF5252)
             BluetoothConnectionState.Disconnected -> CrusherColors.TextMuted
         },
@@ -416,28 +468,49 @@ private fun HeaderCard(
                     }
                 }
 
+                // Circular Haptic Level Ring Gauge (EVO Companion style)
                 Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (lastSentLevel > 0) CrusherColors.AccentOrangeSoft
-                            else CrusherColors.SurfaceElevated
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = if (lastSentLevel > 0) CrusherColors.AccentOrange else CrusherColors.Border,
-                            shape = RoundedCornerShape(12.dp)
-                        )
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                    modifier = Modifier.size(64.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "$lastSentLevel / 100",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (lastSentLevel > 0) CrusherColors.AccentOrange else CrusherColors.TextSecondary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val stroke = 5.dp.toPx()
+                        drawArc(
+                            color = CrusherColors.Border,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            style = Stroke(width = stroke, cap = StrokeCap.Round)
+                        )
+                        if (animatedLevelFraction > 0.01f) {
+                            drawArc(
+                                color = CrusherColors.AccentOrange,
+                                startAngle = -90f,
+                                sweepAngle = 360f * animatedLevelFraction,
+                                useCenter = false,
+                                style = Stroke(width = stroke, cap = StrokeCap.Round)
+                            )
+                        }
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "$lastSentLevel%",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CrusherColors.TextPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "BASS",
+                            fontSize = 7.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.8.sp,
+                            color = CrusherColors.TextMuted,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }

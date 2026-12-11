@@ -54,7 +54,7 @@ from models import (
     PresetStorage,
     ThresholdMode,
 )
-from spectrum_widget import SpectrumCurveCanvas
+from spectrum_widget import HapticRingGauge, SpectrumCurveCanvas
 from system_media import DesktopTtsSpeaker, SystemMediaController, play_wake_ding
 from voice_control import OpusFrameDecoder, SkullVoiceEngine, VoiceCommand, VoskModelManager
 
@@ -62,123 +62,167 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 
 STYLESHEET = """
 QWidget {
-    background-color: #000000;
-    color: #F5F7FA;
+    background-color: #0A0B0D;
+    color: #F3F4F6;
     font-family: "Segoe UI", "Inter", sans-serif;
     font-size: 13px;
 }
+QScrollArea {
+    background-color: #0A0B0D;
+    border: none;
+}
+QFrame#TopBar {
+    background-color: #0A0B0D;
+    border-bottom: 1px solid #1C1E23;
+}
 QFrame#Card {
-    background-color: #0C0F14;
-    border: 1px solid #222936;
+    background-color: #141518;
+    border: 1px solid #23252A;
     border-radius: 16px;
 }
 QFrame#InnerBox {
-    background-color: #06080C;
-    border: 1px solid #222936;
-    border-radius: 10px;
+    background-color: #0E0F12;
+    border: 1px solid #202227;
+    border-radius: 12px;
+}
+QLabel#BrandTitle {
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: 2px;
+    color: #F3F4F6;
+    background: transparent;
+}
+QLabel#BrandSub {
+    font-size: 13px;
+    font-weight: 400;
+    color: #717682;
+    background: transparent;
 }
 QLabel#Title {
-    font-size: 19px;
-    font-weight: bold;
-    color: #F5F7FA;
+    font-size: 20px;
+    font-weight: 600;
+    color: #F3F4F6;
     background: transparent;
 }
 QLabel#SectionTitle {
-    font-size: 15px;
-    font-weight: 600;
-    color: #F5F7FA;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+    color: #717682;
     background: transparent;
 }
 QLabel#Muted {
-    color: #98A4B5;
+    color: #8B909C;
     font-size: 12px;
     background: transparent;
 }
+QLabel#StatusPill {
+    background-color: #141518;
+    border: 1px solid #262930;
+    border-radius: 13px;
+    padding: 4px 12px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: #8B909C;
+}
+QLabel#StatusPill[connected="true"] {
+    background-color: #101D17;
+    border: 1px solid #1F4030;
+    color: #34D399;
+}
 QLabel#LevelBadge {
-    background-color: #151A23;
-    border: 1px solid #222936;
-    border-radius: 10px;
-    padding: 6px 12px;
+    background-color: #1B1D22;
+    border: 1px solid #2A2D35;
+    border-radius: 8px;
+    padding: 4px 10px;
     font-family: "Consolas", monospace;
     font-weight: bold;
-    color: #FF7A00;
+    color: #ECEEF2;
 }
 QLineEdit {
-    background-color: #151A23;
-    border: 1px solid #222936;
+    background-color: #0E0F12;
+    border: 1px solid #252830;
     border-radius: 8px;
     padding: 6px 10px;
-    color: #F5F7FA;
+    color: #F3F4F6;
     font-family: "Consolas", monospace;
+    font-size: 12px;
 }
 QPushButton {
-    background-color: #151A23;
-    border: 1px solid #222936;
+    background-color: #1C1E22;
+    border: 1px solid #2A2D35;
     border-radius: 10px;
     padding: 7px 12px;
-    color: #F5F7FA;
+    color: #D8DCE3;
     font-weight: 600;
 }
 QPushButton:hover {
-    border-color: #2997FF;
+    border-color: #6B7280;
+    color: #FFFFFF;
 }
 QPushButton#PrimaryOrange {
-    background-color: #FF7A00;
-    border: none;
-    color: #000000;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #F3F4F6, stop:0.5 #C8CCD4, stop:1 #ECEEF2);
+    border: 1px solid #E5E7EB;
+    color: #0A0B0D;
+    font-weight: 700;
 }
 QPushButton#PrimaryOrange:hover {
-    background-color: #FF902B;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #FFFFFF, stop:1 #D9DCE3);
 }
 QPushButton#Chip {
-    background-color: #151A23;
-    border: 1px solid #222936;
-    border-radius: 8px;
-    padding: 5px 10px;
+    background-color: #1A1C21;
+    border: 1px solid #282B33;
+    border-radius: 9px;
+    padding: 6px 10px;
     font-size: 12px;
-    color: #98A4B5;
+    color: #9CA3AF;
 }
-QPushButton#Chip[selectedOrange="true"] {
-    background-color: rgba(255, 122, 0, 50);
-    border: 1px solid #FF7A00;
-    color: #FFFFFF;
+QPushButton#Chip:hover {
+    border-color: #4B505C;
+    color: #F3F4F6;
 }
-QPushButton#Chip[selectedBlue="true"] {
-    background-color: rgba(41, 151, 255, 50);
-    border: 1px solid #2997FF;
-    color: #FFFFFF;
+QPushButton#Chip[selectedOrange="true"], QPushButton#Chip[selectedBlue="true"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #F4F5F7, stop:0.55 #CDD1D9, stop:1 #ECEEF2);
+    border: 1px solid #F3F4F6;
+    color: #0A0B0D;
+    font-weight: 700;
 }
 QProgressBar {
-    background-color: #151A23;
+    background-color: #1B1D22;
     border: none;
     border-radius: 3px;
-    height: 6px;
+    height: 5px;
 }
 QProgressBar::chunk {
-    background-color: #FF7A00;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #9CA3AF, stop:1 #F3F4F6);
     border-radius: 3px;
 }
 QProgressBar#BlueBar::chunk {
-    background-color: #2997FF;
+    background-color: #34D399;
 }
 QSlider::groove:horizontal {
-    height: 5px;
-    background: #222936;
+    height: 4px;
+    background: #252830;
     border-radius: 2px;
 }
 QSlider::sub-page:horizontal {
-    background: #FF7A00;
+    background: #D1D5DB;
     border-radius: 2px;
 }
 QSlider::handle:horizontal {
-    background: #FF7A00;
-    width: 14px;
-    height: 14px;
-    margin: -5px 0;
-    border-radius: 7px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F9FAFB, stop:1 #B8BDC7);
+    border: 1px solid #FFFFFF;
+    width: 10px;
+    height: 18px;
+    margin: -7px 0;
+    border-radius: 5px;
 }
-QSlider#BlueSlider::sub-page:horizontal, QSlider#BlueSlider::handle:horizontal {
-    background: #2997FF;
+QSlider#BlueSlider::sub-page:horizontal {
+    background: #D1D5DB;
+}
+QSlider#BlueSlider::handle:horizontal {
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F9FAFB, stop:1 #B8BDC7);
 }
 """
 
@@ -197,8 +241,8 @@ class AppSignals(QObject):
 class CrusherDesktopWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Crusher Bass Control — Desktop (Windows/Linux)")
-        self.resize(560, 880)
+        self.setWindowTitle("CRUSHER ANC 2 — Companion")
+        self.resize(1180, 760)
 
         self.storage = PresetStorage()
         self.config: BassEngineConfig = self.storage.load_active_config()
@@ -254,24 +298,94 @@ class CrusherDesktopWindow(QMainWindow):
 
     # ------------------------------------------------------------------ UI setup
     def _build_ui(self) -> None:
+        outer = QWidget()
+        outer_lay = QVBoxLayout(outer)
+        outer_lay.setContentsMargins(0, 0, 0, 0)
+        outer_lay.setSpacing(0)
+
+        # Sleek EVO-Companion style Top Header Bar
+        top_bar = QFrame()
+        top_bar.setObjectName("TopBar")
+        tb_lay = QHBoxLayout(top_bar)
+        tb_lay.setContentsMargins(20, 10, 20, 10)
+        tb_lay.setSpacing(10)
+
+        brand = QLabel("CRUSHER ANC 2")
+        brand.setObjectName("BrandTitle")
+        brand_sub = QLabel("Companion")
+        brand_sub.setObjectName("BrandSub")
+        tb_lay.addWidget(brand)
+        tb_lay.addWidget(brand_sub)
+        tb_lay.addStretch(1)
+
+        self.lang_combo = QComboBox()
+        self.lang_combo.setStyleSheet(
+            "QComboBox { background-color: #141518; color: #D1D5DB; border: 1px solid #262930; "
+            "border-radius: 8px; padding: 4px 10px; font-weight: 600; font-size: 12px; } "
+            "QComboBox QAbstractItemView { background-color: #141518; color: #F3F4F6; "
+            "selection-background-color: #2A2D35; border: 1px solid #262930; }"
+        )
+        for lang in AppLanguage:
+            self.lang_combo.addItem(lang.value, lang.name)
+        idx = list(AppLanguage).index(self.config.language)
+        self.lang_combo.setCurrentIndex(idx)
+        self.lang_combo.currentIndexChanged.connect(self._on_language_changed)
+        tb_lay.addWidget(self.lang_combo)
+
+        self.top_status_pill = QLabel("● DISCONNECTED")
+        self.top_status_pill.setObjectName("StatusPill")
+        tb_lay.addWidget(self.top_status_pill)
+        outer_lay.addWidget(top_bar)
+
+        # Responsive 3-Column Bento Dashboard inside ScrollArea
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
-        self.setCentralWidget(scroll)
+        outer_lay.addWidget(scroll, 1)
 
         root = QWidget()
         scroll.setWidget(root)
-        main_layout = QVBoxLayout(root)
-        main_layout.setContentsMargins(16, 14, 16, 20)
-        main_layout.setSpacing(14)
+        bento = QHBoxLayout(root)
+        bento.setContentsMargins(16, 14, 16, 16)
+        bento.setSpacing(14)
 
-        main_layout.addWidget(self._build_header_card())
-        main_layout.addWidget(self._build_spectrum_card())
-        main_layout.addWidget(self._build_tuning_card())
-        main_layout.addWidget(self._build_headset_settings_card())
-        main_layout.addWidget(self._build_voice_card())
-        main_layout.addWidget(self._build_presets_card())
-        main_layout.addStretch()
+        # Left Column: Connected Headset + Presets
+        left_col = QVBoxLayout()
+        left_col.setSpacing(14)
+        left_col.addWidget(self._build_header_card())
+        left_col.addWidget(self._build_presets_card())
+        left_col.addStretch(1)
+        left_wrap = QWidget()
+        left_wrap.setLayout(left_col)
+        left_wrap.setMinimumWidth(265)
+        left_wrap.setMaximumWidth(310)
+
+        # Center Column (Hero): Live Spectrum + Mode & Fine-Tuning
+        center_col = QVBoxLayout()
+        center_col.setSpacing(14)
+        center_col.addWidget(self._build_spectrum_card())
+        center_col.addWidget(self._build_tuning_card())
+        center_col.addStretch(1)
+        center_wrap = QWidget()
+        center_wrap.setLayout(center_col)
+        center_wrap.setMinimumWidth(480)
+
+        # Right Column: Headset Settings (ANC, EQ, Multipoint, Buttons) + Voice Control
+        right_col = QVBoxLayout()
+        right_col.setSpacing(14)
+        right_col.addWidget(self._build_headset_settings_card())
+        right_col.addWidget(self._build_voice_card())
+        right_col.addStretch(1)
+        right_wrap = QWidget()
+        right_wrap.setLayout(right_col)
+        right_wrap.setMinimumWidth(285)
+        right_wrap.setMaximumWidth(340)
+
+        bento.addWidget(left_wrap)
+        bento.addWidget(center_wrap, 1)
+        bento.addWidget(right_wrap)
+
+        self.setCentralWidget(outer)
 
     def _card(self) -> QFrame:
         f = QFrame()
@@ -284,40 +398,38 @@ class CrusherDesktopWindow(QMainWindow):
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(10)
 
-        top = QHBoxLayout()
-        left = QVBoxLayout()
+        eyebrow = QLabel("CONNECTED HEADSET")
+        eyebrow.setObjectName("SectionTitle")
+        lay.addWidget(eyebrow)
+
         title = QLabel("Crusher ANC 2")
         title.setObjectName("Title")
+        lay.addWidget(title)
+
         self.status_label = QLabel("Getrennt • Bereit für SPP")
         self.status_label.setObjectName("Muted")
-        left.addWidget(title)
-        left.addWidget(self.status_label)
-        top.addLayout(left, 1)
+        self.status_label.setWordWrap(True)
+        lay.addWidget(self.status_label)
 
-        self.lang_combo = QComboBox()
-        self.lang_combo.setStyleSheet(
-            "QComboBox { background-color: #151A23; color: #2997FF; border: 1px solid #232A36; "
-            "border-radius: 8px; padding: 4px 8px; font-weight: bold; font-size: 12px; } "
-            "QComboBox QAbstractItemView { background-color: #10141C; color: #F5F7FA; "
-            "selection-background-color: #1E3A5F; border: 1px solid #232A36; }"
-        )
-        for lang in AppLanguage:
-            self.lang_combo.addItem(lang.value, lang.name)
-        idx = list(AppLanguage).index(self.config.language)
-        self.lang_combo.setCurrentIndex(idx)
-        self.lang_combo.currentIndexChanged.connect(self._on_language_changed)
-        top.addWidget(self.lang_combo)
+        # Ring gauge + live readout row (EVO Companion inspired)
+        gauge_row = QHBoxLayout()
+        gauge_row.setSpacing(12)
+        self.haptic_ring = HapticRingGauge()
+        gauge_row.addWidget(self.haptic_ring)
 
+        meta_col = QVBoxLayout()
+        meta_col.setSpacing(4)
         self.level_badge = QLabel("Level: 0 / 100")
         self.level_badge.setObjectName("LevelBadge")
-        top.addWidget(self.level_badge)
-        lay.addLayout(top)
-
+        meta_col.addWidget(self.level_badge)
         self.level_bar = QProgressBar()
         self.level_bar.setRange(0, 100)
         self.level_bar.setValue(0)
         self.level_bar.setTextVisible(False)
-        lay.addWidget(self.level_bar)
+        meta_col.addWidget(self.level_bar)
+        meta_col.addStretch(1)
+        gauge_row.addLayout(meta_col, 1)
+        lay.addLayout(gauge_row)
 
         mac_row = QHBoxLayout()
         self.mac_input = QLineEdit(self.storage.load_last_mac())
@@ -341,7 +453,8 @@ class CrusherDesktopWindow(QMainWindow):
         lay.addLayout(btn_row)
 
         self.audio_err_label = QLabel("")
-        self.audio_err_label.setStyleSheet("color: #FF902B; background: transparent;")
+        self.audio_err_label.setStyleSheet("color: #D4A359; background: transparent;")
+        self.audio_err_label.setWordWrap(True)
         self.audio_err_label.hide()
         lay.addWidget(self.audio_err_label)
 
@@ -1188,6 +1301,10 @@ class CrusherDesktopWindow(QMainWindow):
             mac = self.bt._connected_mac or detail
             self.status_label.setText(f"{s['status_connected']} • {mac}")
             self.connect_btn.setText(s["btn_disconnect"])
+            self.top_status_pill.setText("● CONNECTED")
+            self.top_status_pill.setProperty("connected", True)
+            self.top_status_pill.style().unpolish(self.top_status_pill)
+            self.top_status_pill.style().polish(self.top_status_pill)
             self.headset_hint_lbl.hide()
             self.headset_body.show()
             self._refresh_headset_controls()
@@ -1195,14 +1312,27 @@ class CrusherDesktopWindow(QMainWindow):
                 self._start_voice_pipeline()
         elif status == "connecting":
             self.status_label.setText(s["status_connecting"])
+            self.top_status_pill.setText("● CONNECTING")
+            self.top_status_pill.setProperty("connected", False)
+            self.top_status_pill.style().unpolish(self.top_status_pill)
+            self.top_status_pill.style().polish(self.top_status_pill)
         elif status == "disconnected":
             self.status_label.setText(s["status_disconnected"])
             self.connect_btn.setText(s["btn_connect"])
+            self.top_status_pill.setText("● DISCONNECTED")
+            self.top_status_pill.setProperty("connected", False)
+            self.top_status_pill.style().unpolish(self.top_status_pill)
+            self.top_status_pill.style().polish(self.top_status_pill)
+            self.haptic_ring.set_level(0, connected=False)
             self.headset_body.hide()
             self.headset_hint_lbl.show()
         elif status == "error":
             self.status_label.setText(detail)
             self.connect_btn.setText(s["btn_connect"])
+            self.top_status_pill.setText("● DISCONNECTED")
+            self.top_status_pill.setProperty("connected", False)
+            self.top_status_pill.style().unpolish(self.top_status_pill)
+            self.top_status_pill.style().polish(self.top_status_pill)
             self.headset_body.hide()
             self.headset_hint_lbl.show()
 
@@ -1296,6 +1426,7 @@ class CrusherDesktopWindow(QMainWindow):
     def _on_level_sent(self, level: int) -> None:
         self.level_badge.setText(f"Level: {level} / 100")
         self.level_bar.setValue(level)
+        self.haptic_ring.set_level(level, connected=self.bt.is_connected)
 
     def _on_wheel_scroll(self, direction: int) -> None:
         if not self.config.wheel_control_enabled:

@@ -11,34 +11,37 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object CrusherColors {
-    // Pure Black base with deep dark cards
-    val Background = Color(0xFF000000)
-    val Surface = Color(0xFF0C0F14)
-    val SurfaceElevated = Color(0xFF151A23)
-    val Border = Color(0xFF222936)
+    // Matte Obsidian & Brushed-Aluminum Companion Palette
+    val Background = Color(0xFF0A0B0D)
+    val Surface = Color(0xFF141518)
+    val SurfaceElevated = Color(0xFF1C1E23)
+    val Border = Color(0xFF252830)
 
-    // Primary Orange & Electric Blue accents
-    val AccentOrange = Color(0xFFFF7A00)
-    val AccentOrangeSoft = Color(0x33FF7A00)
-    val AccentBlue = Color(0xFF2997FF)
-    val AccentBlueSoft = Color(0x332997FF)
+    // Brushed Platinum / Silver primary accents
+    val AccentOrange = Color(0xFFECEEF2)
+    val AccentOrangeSoft = Color(0x2EECEEF2)
+    val AccentBlue = Color(0xFFD1D5DB)
+    val AccentBlueSoft = Color(0x28D1D5DB)
 
-    val ThresholdAmber = Color(0xFFFF9E2C)
-    val ConnectedGreen = Color(0xFF22C55E)
-    val WarningOrange = Color(0xFFFF8C1A)
+    // Warm champagne gold for threshold contrast & emerald for live status
+    val ThresholdAmber = Color(0xFFD4A359)
+    val ConnectedGreen = Color(0xFF34D399)
+    val ConnectedGreenBg = Color(0xFF101D17)
+    val ConnectedGreenBorder = Color(0xFF1F4030)
+    val WarningOrange = Color(0xFFD4A359)
 
-    val TextPrimary = Color(0xFFF5F7FA)
-    val TextSecondary = Color(0xFF98A4B5)
-    val TextMuted = Color(0xFF606C7F)
+    val TextPrimary = Color(0xFFF3F4F6)
+    val TextSecondary = Color(0xFF8B909C)
+    val TextMuted = Color(0xFF606572)
 }
 
 private val CrusherDarkColorScheme = darkColorScheme(
     primary = CrusherColors.AccentOrange,
-    onPrimary = Color.Black,
-    primaryContainer = Color(0xFF3D1D00),
-    onPrimaryContainer = Color(0xFFFFE0C2),
+    onPrimary = Color(0xFF0A0B0D),
+    primaryContainer = Color(0xFF23262E),
+    onPrimaryContainer = Color(0xFFF3F4F6),
     secondary = CrusherColors.AccentBlue,
-    onSecondary = Color.Black,
+    onSecondary = Color(0xFF0A0B0D),
     tertiary = CrusherColors.ThresholdAmber,
     background = CrusherColors.Background,
     onBackground = CrusherColors.TextPrimary,
@@ -53,15 +56,16 @@ private val CrusherDarkColorScheme = darkColorScheme(
 
 private val CrusherTypography = Typography(
     titleLarge = TextStyle(
-        fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 21.sp,
         letterSpacing = (-0.3).sp,
         color = CrusherColors.TextPrimary
     ),
     titleMedium = TextStyle(
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        color = CrusherColors.TextPrimary
+        fontWeight = FontWeight.Bold,
+        fontSize = 12.sp,
+        letterSpacing = 1.4.sp,
+        color = CrusherColors.TextSecondary
     ),
     bodyMedium = TextStyle(
         fontWeight = FontWeight.Normal,
