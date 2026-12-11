@@ -111,10 +111,10 @@ private enum class MobilePage {
     HOME,
     BASS_CONTROL,
     ON_DEVICE_EQ,
-    ANC_HEADSET,
+    ANC,
     VOICE_CONTROL,
     EXTRAS,
-    PRESETS
+    SETTINGS
 }
 
 @Composable
@@ -207,10 +207,10 @@ fun CrusherMainScreen(
                 val pageTitle = when (currentPage) {
                     MobilePage.BASS_CONTROL -> strings.tileBassControl
                     MobilePage.ON_DEVICE_EQ -> strings.tileOnDeviceEq
-                    MobilePage.ANC_HEADSET -> strings.tileAncHeadset
+                    MobilePage.ANC -> strings.tileAncHeadset
                     MobilePage.VOICE_CONTROL -> strings.tileVoiceControl
                     MobilePage.EXTRAS -> strings.tileExtras
-                    MobilePage.PRESETS -> strings.tilePresets
+                    MobilePage.SETTINGS -> strings.tilePresets
                     MobilePage.HOME -> "CRUSHER ANC 2"
                 }
                 Row(
@@ -342,8 +342,11 @@ fun CrusherMainScreen(
                     if (state.config.spatial3dEnabled || state.systemSpatialEnabled) add("3D Sound")
                 }
                 val extrasSubtitle = if (extrasParts.isEmpty()) "Standard" else extrasParts.joinToString(" • ")
-                val activePresetName = state.presets.firstOrNull { it.id == state.activePresetId }?.name
-                    ?: "${state.presets.size} saved"
+                val settingsSubtitle = if (state.headsetSettings.multipointEnabled == true) {
+                    "Multipoint On • Buttons"
+                } else {
+                    "Multipoint • Buttons"
+                }
 
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
@@ -376,7 +379,7 @@ fun CrusherMainScreen(
                             title = strings.tileAncHeadset,
                             subtitle = ancSubtitle,
                             highlighted = state.headsetSettings.ancMode != AncMode.OFF && isConn,
-                            onClick = { currentPage = MobilePage.ANC_HEADSET },
+                            onClick = { currentPage = MobilePage.ANC },
                             modifier = Modifier.weight(1f)
                         )
                         DashboardTile(
@@ -401,11 +404,11 @@ fun CrusherMainScreen(
                             modifier = Modifier.weight(1f)
                         )
                         DashboardTile(
-                            glyph = "★",
+                            glyph = "⚙",
                             title = strings.tilePresets,
-                            subtitle = activePresetName,
-                            highlighted = state.activePresetId != null,
-                            onClick = { currentPage = MobilePage.PRESETS },
+                            subtitle = settingsSubtitle,
+                            highlighted = state.headsetSettings.multipointEnabled == true,
+                            onClick = { currentPage = MobilePage.SETTINGS },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -468,6 +471,14 @@ fun CrusherMainScreen(
                     onAttackChange = viewModel::onUpdateAttackMs,
                     onReleaseChange = viewModel::onUpdateReleaseMs
                 )
+                PresetsCard(
+                    presets = state.presets,
+                    activePresetId = state.activePresetId,
+                    strings = strings,
+                    onSelectPreset = viewModel::onSelectPreset,
+                    onDeletePreset = viewModel::onDeleteCustomPreset,
+                    onAddPresetClick = { showSavePresetDialog = true }
+                )
             }
 
             MobilePage.ON_DEVICE_EQ -> {
@@ -488,26 +499,13 @@ fun CrusherMainScreen(
                 )
             }
 
-            MobilePage.ANC_HEADSET -> {
-                HeadsetSettingsCard(
+            MobilePage.ANC -> {
+                AncOnlyCard(
                     settings = state.headsetSettings,
-                    customEqGainsDb = state.customEqGainsDb,
-                    customEqPresets = state.customEqPresets,
-                    activeCustomEqPresetId = state.activeCustomEqPresetId,
                     isBluetoothConnected = isConn,
                     strings = strings,
                     onSelectAncMode = viewModel::onSelectAncMode,
-                    onUpdateAncLevel = viewModel::onUpdateAncLevel,
-                    onSelectDeviceEq = viewModel::onSelectDeviceEqPreset,
-                    onUpdateCustomEqBand = viewModel::onUpdateCustomEqBand,
-                    onCommitCustomEq = viewModel::onCommitCustomEqToHeadset,
-                    onFlattenCustomEq = viewModel::onFlattenCustomEq,
-                    onSelectCustomEqPreset = viewModel::onSelectCustomEqPreset,
-                    onDeleteCustomEqPreset = viewModel::onDeleteCustomEqPreset,
-                    onSaveCustomEqPresetClick = { showSaveEqPresetDialog = true },
-                    onToggleMultipoint = viewModel::onToggleMultipoint,
-                    onQueryButtons = viewModel::onQueryButtonMappings,
-                    onSetButtonMapping = viewModel::onSetButtonMapping
+                    onUpdateAncLevel = viewModel::onUpdateAncLevel
                 )
             }
 
@@ -541,14 +539,14 @@ fun CrusherMainScreen(
                 )
             }
 
-            MobilePage.PRESETS -> {
-                PresetsCard(
-                    presets = state.presets,
-                    activePresetId = state.activePresetId,
+            MobilePage.SETTINGS -> {
+                HeadsetControlsSettingsCard(
+                    settings = state.headsetSettings,
+                    isBluetoothConnected = isConn,
                     strings = strings,
-                    onSelectPreset = viewModel::onSelectPreset,
-                    onDeletePreset = viewModel::onDeleteCustomPreset,
-                    onAddPresetClick = { showSavePresetDialog = true }
+                    onToggleMultipoint = viewModel::onToggleMultipoint,
+                    onQueryButtons = viewModel::onQueryButtonMappings,
+                    onSetButtonMapping = viewModel::onSetButtonMapping
                 )
             }
         }
@@ -1782,27 +1780,94 @@ private fun ExtrasCard(
 }
 
 @Composable
-private fun HeadsetSettingsCard(
+private fun AncOnlyCard(
     settings: HeadsetSettingsState,
-    customEqGainsDb: List<Float>,
-    customEqPresets: List<CustomEqPreset>,
-    activeCustomEqPresetId: String?,
     isBluetoothConnected: Boolean,
     strings: AppStrings,
     onSelectAncMode: (AncMode) -> Unit,
-    onUpdateAncLevel: (AncMode, Int) -> Unit,
-    onSelectDeviceEq: (DeviceEqPreset) -> Unit,
-    onUpdateCustomEqBand: (Int, Float) -> Unit,
-    onCommitCustomEq: () -> Unit,
-    onFlattenCustomEq: () -> Unit,
-    onSelectCustomEqPreset: (CustomEqPreset) -> Unit,
-    onDeleteCustomEqPreset: (CustomEqPreset) -> Unit,
-    onSaveCustomEqPresetClick: () -> Unit,
+    onUpdateAncLevel: (AncMode, Int) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(CrusherColors.Surface)
+            .border(1.dp, CrusherColors.Border, RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = strings.ancSectionLabel,
+            style = MaterialTheme.typography.titleMedium
+        )
+
+        if (!isBluetoothConnected) {
+            Text(
+                text = strings.headsetConnectHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = CrusherColors.TextSecondary
+            )
+            return
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AncMode.entries.forEach { mode ->
+                val selected = settings.ancMode == mode
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectAncMode(mode) },
+                    label = { Text(mode.label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                    modifier = Modifier.weight(1f),
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = CrusherColors.SurfaceElevated,
+                        labelColor = CrusherColors.TextSecondary,
+                        selectedContainerColor = CrusherColors.TextPrimary,
+                        selectedLabelColor = CrusherColors.Background
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selected,
+                        borderColor = CrusherColors.Border,
+                        selectedBorderColor = CrusherColors.TextPrimary
+                    )
+                )
+            }
+        }
+
+        if (settings.ancMode != AncMode.OFF) {
+            val isStayAware = settings.ancMode == AncMode.STAY_AWARE
+            val currentPct = if (isStayAware) settings.stayAwareLevelPercent else settings.ancLevelPercent
+            TuningSliderRow(
+                label = if (isStayAware) strings.stayAwareLevelLabel else strings.ancLevelLabel,
+                valueText = "$currentPct%",
+                value = currentPct.toFloat(),
+                valueRange = 0f..100f,
+                accentColor = CrusherColors.TextPrimary,
+                onValueChange = { v -> onUpdateAncLevel(settings.ancMode, v.roundToInt()) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeadsetControlsSettingsCard(
+    settings: HeadsetSettingsState,
+    isBluetoothConnected: Boolean,
+    strings: AppStrings,
     onToggleMultipoint: (Boolean) -> Unit,
     onQueryButtons: () -> Unit,
     onSetButtonMapping: (HeadsetButton, HeadsetButtonAction) -> Unit
 ) {
-    var showButtonMapping by remember { mutableStateOf(false) }
+    var showButtonMapping by remember { mutableStateOf(true) }
+
+    LaunchedEffect(isBluetoothConnected) {
+        if (isBluetoothConnected) {
+            onQueryButtons()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1827,232 +1892,12 @@ private fun HeadsetSettingsCard(
             return
         }
 
-        // 1. ANC & Stay-Aware Mode + Level Slider
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = strings.ancSectionLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = CrusherColors.TextPrimary
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AncMode.entries.forEach { mode ->
-                    val selected = settings.ancMode == mode
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectAncMode(mode) },
-                        label = { Text(mode.label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
-                        modifier = Modifier.weight(1f),
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = CrusherColors.SurfaceElevated,
-                            labelColor = CrusherColors.TextSecondary,
-                            selectedContainerColor = if (mode == AncMode.STAY_AWARE) CrusherColors.AccentOrangeSoft else CrusherColors.AccentBlueSoft,
-                            selectedLabelColor = Color.White
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selected,
-                            borderColor = CrusherColors.Border,
-                            selectedBorderColor = if (mode == AncMode.STAY_AWARE) CrusherColors.AccentOrange else CrusherColors.AccentBlue
-                        )
-                    )
-                }
-            }
-
-            if (settings.ancMode != AncMode.OFF) {
-                val isStayAware = settings.ancMode == AncMode.STAY_AWARE
-                val currentPct = if (isStayAware) settings.stayAwareLevelPercent else settings.ancLevelPercent
-                TuningSliderRow(
-                    label = if (isStayAware) strings.stayAwareLevelLabel else strings.ancLevelLabel,
-                    valueText = "$currentPct%",
-                    value = currentPct.toFloat(),
-                    valueRange = 0f..100f,
-                    accentColor = if (isStayAware) CrusherColors.AccentOrange else CrusherColors.AccentBlue,
-                    onValueChange = { v -> onUpdateAncLevel(settings.ancMode, v.roundToInt()) }
-                )
-            }
-        }
-
-        // 2. On-Device EQ Presets (Music / Bass Boost / Podcast / Custom)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = strings.deviceEqLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = CrusherColors.TextPrimary
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                DeviceEqPreset.entries.forEach { preset ->
-                    val selected = settings.deviceEqPreset == preset
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectDeviceEq(preset) },
-                        label = {
-                            Text(
-                                text = preset.label,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = CrusherColors.SurfaceElevated,
-                            labelColor = CrusherColors.TextSecondary,
-                            selectedContainerColor = CrusherColors.AccentOrangeSoft,
-                            selectedLabelColor = Color.White
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = selected,
-                            borderColor = CrusherColors.Border,
-                            selectedBorderColor = CrusherColors.AccentOrange
-                        )
-                    )
-                }
-            }
-
-            // 2b. 5-Band Custom Hardware PEQ Editor + Custom EQ Presets
-            if (settings.deviceEqPreset == DeviceEqPreset.CUSTOM) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(CrusherColors.Background)
-                        .border(1.dp, CrusherColors.Border, RoundedCornerShape(12.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = strings.customEqTitle,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CrusherColors.TextPrimary,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton(
-                                onClick = onFlattenCustomEq,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text(strings.btnFlatten, fontSize = 11.sp, color = CrusherColors.TextSecondary)
-                            }
-                            TextButton(
-                                onClick = onSaveCustomEqPresetClick,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text("+ ${strings.btnSave}", fontSize = 11.sp, color = CrusherColors.TextPrimary)
-                            }
-                        }
-                    }
-
-                    val bandLabels = listOf("60 Hz", "250 Hz", "1 kHz", "4 kHz", "12 kHz")
-                    bandLabels.forEachIndexed { idx, label ->
-                        val gain = customEqGainsDb.getOrElse(idx) { 0f }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = CrusherColors.TextSecondary,
-                                modifier = Modifier.width(44.dp)
-                            )
-                            Slider(
-                                value = gain,
-                                onValueChange = { v -> onUpdateCustomEqBand(idx, (v * 2f).roundToInt() / 2f) },
-                                onValueChangeFinished = onCommitCustomEq,
-                                valueRange = -12f..12f,
-                                modifier = Modifier.weight(1f),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = CrusherColors.TextPrimary,
-                                    activeTrackColor = CrusherColors.TextPrimary,
-                                    inactiveTrackColor = CrusherColors.SurfaceElevated
-                                )
-                            )
-                            Text(
-                                text = String.format(java.util.Locale.US, "%+.1f", gain),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = CrusherColors.TextPrimary,
-                                modifier = Modifier.width(40.dp)
-                            )
-                        }
-                    }
-
-                    // Custom EQ Presets 2-column chip grid
-                    customEqPresets.chunked(2).forEach { rowPresets ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            rowPresets.forEach { eqPreset ->
-                                val isSel = eqPreset.id == activeCustomEqPresetId
-                                FilterChip(
-                                    selected = isSel,
-                                    onClick = { onSelectCustomEqPreset(eqPreset) },
-                                    label = {
-                                        Text(
-                                            text = eqPreset.name,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    trailingIcon = if (!eqPreset.isBuiltIn) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Delete,
-                                                contentDescription = strings.deletePresetDesc,
-                                                modifier = Modifier
-                                                    .size(14.dp)
-                                                    .clickable { onDeleteCustomEqPreset(eqPreset) }
-                                            )
-                                        }
-                                    } else null,
-                                    modifier = Modifier.weight(1f),
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = CrusherColors.SurfaceElevated,
-                                        labelColor = CrusherColors.TextSecondary,
-                                        selectedContainerColor = CrusherColors.TextPrimary,
-                                        selectedLabelColor = CrusherColors.Background
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = isSel,
-                                        borderColor = CrusherColors.Border,
-                                        selectedBorderColor = CrusherColors.TextPrimary
-                                    )
-                                )
-                            }
-                            if (rowPresets.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Multipoint Pairing Toggle
+        // 1. Multipoint Pairing Toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF06080C))
+                .background(CrusherColors.Background)
                 .border(1.dp, CrusherColors.Border, RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2070,20 +1915,20 @@ private fun HeadsetSettingsCard(
                 checked = settings.multipointEnabled == true,
                 onCheckedChange = onToggleMultipoint,
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.Black,
-                    checkedTrackColor = CrusherColors.AccentBlue,
+                    checkedThumbColor = CrusherColors.Background,
+                    checkedTrackColor = CrusherColors.TextPrimary,
                     uncheckedThumbColor = CrusherColors.TextSecondary,
                     uncheckedTrackColor = CrusherColors.SurfaceElevated
                 )
             )
         }
 
-        // 4. Button Mapping (Collapsible 12-Gesture Editor)
+        // 2. Button Mapping (12-Gesture Editor)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF06080C))
+                .background(CrusherColors.Background)
                 .border(1.dp, CrusherColors.Border, RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2108,7 +1953,7 @@ private fun HeadsetSettingsCard(
                     Text(
                         text = if (showButtonMapping) strings.btnHide else strings.btnShow,
                         fontSize = 12.sp,
-                        color = CrusherColors.AccentBlue
+                        color = CrusherColors.TextSecondary
                     )
                 }
             }
@@ -2155,7 +2000,7 @@ private fun HeadsetSettingsCard(
                                         text = {
                                             Text(
                                                 text = act.label,
-                                                color = if (act == currentAction) CrusherColors.AccentOrange else CrusherColors.TextPrimary,
+                                                color = if (act == currentAction) CrusherColors.TextPrimary else CrusherColors.TextSecondary,
                                                 fontWeight = if (act == currentAction) FontWeight.Bold else FontWeight.Normal
                                             )
                                         },
