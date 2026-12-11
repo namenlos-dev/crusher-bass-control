@@ -47,5 +47,8 @@ jobs:
       - name: Syntax check & run unit tests
         working-directory: desktop-python
         run: |
+          bash -n install.sh
+          bash -n launch_linux.sh
+          bash -n launch_macos.command
           python -m py_compile *.py
           python -m unittest test_desktop_app.py -v
