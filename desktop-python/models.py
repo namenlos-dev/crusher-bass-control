@@ -256,6 +256,24 @@ BUILTIN_PRESETS: List[BassPreset] = [
 ]
 
 
+@dataclass
+class CustomEqPreset:
+    id: str
+    name: str
+    gains_db: List[float]  # 5 bands: [60, 250, 1000, 4000, 12000] Hz (-12.0 .. +12.0 dB)
+    is_built_in: bool = False
+
+
+BUILTIN_CUSTOM_EQ_PRESETS: List[CustomEqPreset] = [
+    CustomEqPreset("eq_flat", "Flat", [0.0, 0.0, 0.0, 0.0, 0.0], True),
+    CustomEqPreset("eq_bass", "Bass Boost", [7.0, 3.0, 0.0, 1.0, 2.0], True),
+    CustomEqPreset("eq_vshape", "V-Shape", [6.0, -2.0, -3.0, 2.0, 5.0], True),
+    CustomEqPreset("eq_warm", "Warm", [4.0, 3.0, 1.0, -1.0, -2.0], True),
+    CustomEqPreset("eq_vocal", "Vocal Clarity", [-2.0, -1.0, 4.0, 5.0, 2.0], True),
+    CustomEqPreset("eq_treble", "Treble Air", [0.0, 0.0, 1.0, 4.0, 7.0], True),
+]
+
+
 class PresetStorage:
     """Persists active config, custom presets, and last connected MAC in ~/.crusher_bass_control."""
 
@@ -341,4 +359,68 @@ class PresetStorage:
         self._data["custom_presets"] = raw_list
         if self._data.get("active_preset_id") == preset_id:
             self._data["active_preset_id"] = None
+        self._save()
+
+    # ------------------------------------------------------------------ On-Device 5-Band Custom EQ Presets
+    def load_custom_eq_gains(self) -> List[float]:
+        raw = self._data.get("custom_eq_gains")
+        if isinstance(raw, list) and len(raw) == 5:
+            return [max(-12.0, min(12.0, float(v))) for v in raw]
+        return [0.0, 0.0, 0.0, 0.0, 0.0]
+
+    def save_custom_eq_gains(self, gains_db: List[float], active_eq_preset_id: Optional[str] = None) -> None:
+        self._data["custom_eq_gains"] = [
+            max(-12.0, min(12.0, round(float(gains_db[i] if i < len(gains_db) else 0.0), 2)))
+            for i in range(5)
+        ]
+        self._data["active_custom_eq_preset_id"] = active_eq_preset_id
+        self._save()
+
+    def load_active_custom_eq_preset_id(self) -> Optional[str]:
+        return self._data.get("active_custom_eq_preset_id")
+
+    def list_custom_eq_presets(self) -> List[CustomEqPreset]:
+        custom: List[CustomEqPreset] = []
+        for item in self._data.get("custom_eq_presets", []):
+            try:
+                gains = item["gains_db"]
+                if len(gains) == 5:
+                    custom.append(
+                        CustomEqPreset(
+                            id=str(item["id"]),
+                            name=str(item["name"]),
+                            gains_db=[max(-12.0, min(12.0, float(v))) for v in gains],
+                            is_built_in=False,
+                        )
+                    )
+            except Exception:
+                continue
+        return list(BUILTIN_CUSTOM_EQ_PRESETS) + custom
+
+    def add_custom_eq_preset(self, name: str, gains_db: List[float]) -> CustomEqPreset:
+        clean_gains = [
+            max(-12.0, min(12.0, round(float(gains_db[i] if i < len(gains_db) else 0.0), 2)))
+            for i in range(5)
+        ]
+        preset = CustomEqPreset(
+            id=f"eq_custom_{uuid.uuid4().hex[:8]}",
+            name=name.strip(),
+            gains_db=clean_gains,
+            is_built_in=False,
+        )
+        raw_list = list(self._data.get("custom_eq_presets", []))
+        raw_list.append({"id": preset.id, "name": preset.name, "gains_db": preset.gains_db})
+        self._data["custom_eq_presets"] = raw_list
+        self._data["custom_eq_gains"] = clean_gains
+        self._data["active_custom_eq_preset_id"] = preset.id
+        self._save()
+        return preset
+
+    def delete_custom_eq_preset(self, preset_id: str) -> None:
+        raw_list = [
+            p for p in self._data.get("custom_eq_presets", []) if p.get("id") != preset_id
+        ]
+        self._data["custom_eq_presets"] = raw_list
+        if self._data.get("active_custom_eq_preset_id") == preset_id:
+            self._data["active_custom_eq_preset_id"] = None
         self._save()

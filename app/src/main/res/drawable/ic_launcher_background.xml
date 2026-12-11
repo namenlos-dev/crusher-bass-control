@@ -1,12 +1,26 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Deep Matte Obsidian base -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="46"
+                android:gradientRadius="64"
+                android:startColor="#1B1E25"
+                android:centerColor="#101216"
+                android:endColor="#08090B" />
+        </aapt:attr>
+    </path>
+    <!-- Subtle brushed-graphite outer bezel ring -->
     <path
-        android:fillColor="#000000"
-        android:pathData="M0,0h108v108h-108z" />
-    <path
-        android:fillColor="#11161F"
-        android:pathData="M54,54m-40,0a40,40 0,1 1,80 0a40,40 0,1 1,-80 0" />
+        android:fillColor="#00000000"
+        android:strokeColor="#252832"
+        android:strokeWidth="1.2"
+        android:pathData="M54,14 A40,40 0 1,1 53.99,14 Z" />
 </vector>

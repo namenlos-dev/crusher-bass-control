@@ -82,6 +82,10 @@ _STRINGS: Dict[AppLanguage, Dict[str, str]] = {
         "tray_quit": "Beenden",
         "state_on": "An",
         "state_off": "Aus",
+        "custom_eq_title": "Custom-EQ (5-Band Headset-DSP)",
+        "btn_flatten": "Zurücksetzen",
+        "save_eq_preset_title": "Custom-EQ Preset speichern",
+        "save_eq_preset_prompt": "Name für das Custom-EQ Preset:",
     },
     AppLanguage.EN: {
         "status_disconnected": "Disconnected • Ready for SPP",
@@ -156,6 +160,10 @@ _STRINGS: Dict[AppLanguage, Dict[str, str]] = {
         "tray_quit": "Quit",
         "state_on": "On",
         "state_off": "Off",
+        "custom_eq_title": "Custom EQ (5-Band Headset DSP)",
+        "btn_flatten": "Flatten",
+        "save_eq_preset_title": "Save Custom EQ Preset",
+        "save_eq_preset_prompt": "Custom EQ Preset Name:",
     },
     AppLanguage.ES: {
         "status_disconnected": "Desconectado • Listo para SPP",
@@ -230,6 +238,10 @@ _STRINGS: Dict[AppLanguage, Dict[str, str]] = {
         "tray_quit": "Salir",
         "state_on": "Sí",
         "state_off": "No",
+        "custom_eq_title": "EQ Personalizado (5 Bandas DSP)",
+        "btn_flatten": "Restablecer",
+        "save_eq_preset_title": "Guardar Preset de EQ",
+        "save_eq_preset_prompt": "Nombre del Preset de EQ:",
     },
     AppLanguage.FR: {
         "status_disconnected": "Déconnecté • Prêt pour SPP",
@@ -304,6 +316,10 @@ _STRINGS: Dict[AppLanguage, Dict[str, str]] = {
         "tray_quit": "Quitter",
         "state_on": "Oui",
         "state_off": "Non",
+        "custom_eq_title": "EQ Personnalisé (5 Bandes DSP)",
+        "btn_flatten": "Réinitialiser",
+        "save_eq_preset_title": "Enregistrer le préréglage EQ",
+        "save_eq_preset_prompt": "Nom du préréglage EQ :",
     },
 }
 

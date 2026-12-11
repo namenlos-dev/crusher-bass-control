@@ -167,3 +167,22 @@ object DefaultPresets {
 
     val all: List<BassPreset> = listOf(SubbassOnly, CinemaMode, Linear, ClubPunch)
 }
+
+@Serializable
+data class CustomEqPreset(
+    val id: String,
+    val name: String,
+    val gainsDb: List<Float>, // 5 bands: [60, 250, 1000, 4000, 12000] Hz (-12f..+12f)
+    val isBuiltIn: Boolean = false
+)
+
+object DefaultCustomEqPresets {
+    val all: List<CustomEqPreset> = listOf(
+        CustomEqPreset("eq_flat", "Flat", listOf(0f, 0f, 0f, 0f, 0f), true),
+        CustomEqPreset("eq_bass", "Bass Boost", listOf(7f, 3f, 0f, 1f, 2f), true),
+        CustomEqPreset("eq_vshape", "V-Shape", listOf(6f, -2f, -3f, 2f, 5f), true),
+        CustomEqPreset("eq_warm", "Warm", listOf(4f, 3f, 1f, -1f, -2f), true),
+        CustomEqPreset("eq_vocal", "Vocal Clarity", listOf(-2f, -1f, 4f, 5f, 2f), true),
+        CustomEqPreset("eq_treble", "Treble Air", listOf(0f, 0f, 1f, 4f, 7f), true)
+    )
+}

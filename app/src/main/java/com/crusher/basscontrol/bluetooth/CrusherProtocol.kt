@@ -1,7 +1,16 @@
 package com.crusher.basscontrol.bluetooth
 
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.UUID
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+import kotlin.math.sin
 
 /**
  * Protocol constants, AT command builders, and rate-limiting rules for the
@@ -141,6 +150,158 @@ object CrusherProtocol {
         return null
     }
 
+    val CUSTOM_EQ_FREQUENCIES_HZ = floatArrayOf(60f, 250f, 1000f, 4000f, 12000f)
+    const val CUSTOM_EQ_Q = 0.91
+
+    private fun packAirohaQ31Swapped(valInt32: Long): ByteArray {
+        val clamped = valInt32.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+        val hi16 = (clamped ushr 16) and 0xFFFF
+        val lo16 = clamped and 0xFFFF
+        return byteArrayOf(
+            (hi16 and 0xFF).toByte(),
+            ((hi16 ushr 8) and 0xFF).toByte(),
+            (lo16 and 0xFF).toByte(),
+            ((lo16 ushr 8) and 0xFF).toByte()
+        )
+    }
+
+    private fun computePeqRescaleDb(gainsDb: List<Float>): Double {
+        var peakDb = 0.0
+        val probes = doubleArrayOf(30.0, 60.0, 120.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0, 16000.0)
+        for (fTest in probes) {
+            var total = 0.0
+            for (i in CUSTOM_EQ_FREQUENCIES_HZ.indices) {
+                val f0 = CUSTOM_EQ_FREQUENCIES_HZ[i].toDouble()
+                val g = gainsDb.getOrElse(i) { 0f }.toDouble()
+                val ratio = (fTest / f0) - (f0 / fTest)
+                val weight = 1.0 / (1.0 + (CUSTOM_EQ_Q * ratio) * (CUSTOM_EQ_Q * ratio))
+                total += g * weight
+            }
+            if (total > peakDb) peakDb = total
+        }
+        return peakDb.coerceAtLeast(0.0)
+    }
+
+    fun raceQueryCustomPeqUi(): ByteArray =
+        byteArrayOf(0x05, 0x5A, 0x06, 0x00, 0x00, 0x0A, 0x00, 0xEF.toByte(), 0xE8.toByte(), 0x03)
+
+    fun parseRaceCustomPeqUi(packet: ByteArray): List<Float>? {
+        if (packet.size < 13 + 5 * 18) return null
+        if (packet[0] != 0x05.toByte() || packet[1] != 0x5B.toByte() ||
+            packet[4] != 0x00.toByte() || packet[5] != 0x0A.toByte() ||
+            packet[6] != 0xB9.toByte()
+        ) return null
+        val buf = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
+        val out = ArrayList<Float>(5)
+        var offset = 13
+        for (i in 0 until 5) {
+            val enabled = packet[offset].toInt() != 0
+            val gainX100 = buf.getInt(offset + 6)
+            val db = if (enabled) (gainX100 / 100f).coerceIn(-12f, 12f) else 0f
+            out.add(db)
+            offset += 18
+        }
+        return out
+    }
+
+    fun raceSaveCustomPeqUi(gainsDb: List<Float>): ByteArray {
+        val g5 = List(5) { i -> gainsDb.getOrElse(i) { 0f }.coerceIn(-12f, 12f) }
+        val payload = ByteBuffer.allocate(5 + 10 * 18 + 8).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(5) { payload.put(0) }
+        for (i in 0 until 5) {
+            val f0 = CUSTOM_EQ_FREQUENCIES_HZ[i].toDouble()
+            payload.put(1) // enabled
+            payload.put(2) // peaking
+            payload.putInt((f0 * 100.0).roundToInt())
+            payload.putInt((g5[i] * 100.0).roundToInt())
+            payload.putInt(((f0 / CUSTOM_EQ_Q) * 100.0).roundToInt())
+            payload.putInt((CUSTOM_EQ_Q * 100.0).roundToInt())
+        }
+        repeat(5) {
+            payload.put(0)
+            payload.put(2)
+            payload.putInt(0)
+            payload.putInt(0)
+            payload.putInt(0)
+            payload.putInt(0)
+        }
+        val rescaleX100 = (computePeqRescaleDb(g5) * 100.0).roundToInt()
+        payload.putInt(rescaleX100)
+        payload.putInt(rescaleX100)
+        val body = payload.array()
+        val length = 2 + body.size
+        return byteArrayOf(
+            0x05, 0x5A,
+            (length and 0xFF).toByte(),
+            ((length ushr 8) and 0xFF).toByte(),
+            0x2B, 0x0E
+        ) + body
+    }
+
+    private fun buildAirohaSrBiquadBlock(gainsDb: List<Float>, sampleRateHz: Double): ByteArray {
+        val order = intArrayOf(0, 4, 3, 2, 1)
+        val rescaleDb = computePeqRescaleDb(gainsDb)
+        val rescaleLin = 10.0.pow(-rescaleDb / 20.0)
+        val out = ByteArrayOutputStream(106)
+        out.write(5)
+        out.write(0)
+        var prodB0 = 1.0
+        val scale31 = (1L shl 31).toDouble()
+        for (idx in order) {
+            val f0 = CUSTOM_EQ_FREQUENCIES_HZ[idx].toDouble()
+            val g = gainsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f).toDouble()
+            val a = 10.0.pow(g / 40.0)
+            val w0 = 2.0 * PI * f0 / sampleRateHz
+            val alpha = sin(w0) / (2.0 * CUSTOM_EQ_Q)
+            val cosW0 = cos(w0)
+
+            val b0 = 1.0 + alpha * a
+            val b1 = -2.0 * cosW0
+            val b2 = 1.0 - alpha * a
+            val a0 = 1.0 + alpha / a
+            val a1 = -2.0 * cosW0
+            val a2 = 1.0 - alpha / a
+
+            prodB0 *= (b0 / a0)
+
+            val coeffs = doubleArrayOf(
+                1.0,
+                (b1 / b0) / 2.0,
+                (b2 / b0) / 2.0,
+                (a1 / a0) / 2.0,
+                (a2 / a0) / 2.0
+            )
+            for (c in coeffs) {
+                out.write(packAirohaQ31Swapped((c * scale31).roundToLong()))
+            }
+        }
+        val totalGain = (rescaleLin * prodB0).coerceIn(0.05, 1.0)
+        out.write(packAirohaQ31Swapped((totalGain * (1L shl 28).toDouble()).roundToLong()))
+        return out.toByteArray()
+    }
+
+    fun raceSetCustomPeqRealtime(gainsDb: List<Float>): ByteArray {
+        val g5 = List(5) { i -> gainsDb.getOrElse(i) { 0f }.coerceIn(-12f, 12f) }
+        val sr441 = buildAirohaSrBiquadBlock(g5, 44100.0)
+        val sr480 = buildAirohaSrBiquadBlock(g5, 48000.0)
+        val w441 = sr441.size / 2
+        val w480 = sr480.size / 2
+        val payload = ByteArrayOutputStream(5 + 4 + sr441.size + 4 + sr480.size)
+        payload.write(byteArrayOf(0x00, 0x02, 0x00, 0x00, 0x00))
+        payload.write(byteArrayOf(0x01, 0x00, (w441 and 0xFF).toByte(), ((w441 ushr 8) and 0xFF).toByte()))
+        payload.write(sr441)
+        payload.write(byteArrayOf(0x02, 0x00, (w480 and 0xFF).toByte(), ((w480 ushr 8) and 0xFF).toByte()))
+        payload.write(sr480)
+        val body = payload.toByteArray()
+        val length = 2 + body.size
+        return byteArrayOf(
+            0x05, 0x5A,
+            (length and 0xFF).toByte(),
+            ((length ushr 8) and 0xFF).toByte(),
+            0x03, 0x0E
+        ) + body
+    }
+
     fun matchesTargetDevice(name: String?, address: String?): Boolean {
         val nameMatch = name?.contains(TARGET_DEVICE_NAME, ignoreCase = true) == true
         val macMatch = address?.uppercase()?.startsWith(TARGET_MAC_PREFIX) == true
@@ -232,6 +393,7 @@ data class HeadsetSettingsState(
     val ancLevelPercent: Int = 100,
     val stayAwareLevelPercent: Int = 100,
     val deviceEqPreset: DeviceEqPreset = DeviceEqPreset.MUSIC,
+    val customEqGainsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
     val multipointEnabled: Boolean? = null,
     val buttonMappings: Map<HeadsetButton, HeadsetButtonAction> = emptyMap(),
     val isRaceConnected: Boolean = false

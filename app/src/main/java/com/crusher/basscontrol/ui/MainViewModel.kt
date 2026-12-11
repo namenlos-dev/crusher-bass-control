@@ -17,6 +17,8 @@ import com.crusher.basscontrol.data.BassControlMode
 import com.crusher.basscontrol.data.BassEngineConfig
 import com.crusher.basscontrol.data.BassPreset
 import com.crusher.basscontrol.data.CrusherWheelAction
+import com.crusher.basscontrol.data.CustomEqPreset
+import com.crusher.basscontrol.data.DefaultCustomEqPresets
 import com.crusher.basscontrol.data.DefaultPresets
 import com.crusher.basscontrol.data.ThresholdMode
 import com.crusher.basscontrol.voice.VoiceControlState
@@ -57,7 +59,10 @@ data class CrusherUiState(
     val config: BassEngineConfig = BassEngineConfig(),
     val presets: List<BassPreset> = DefaultPresets.all,
     val activePresetId: String? = null,
-    val headsetSettings: HeadsetSettingsState = HeadsetSettingsState()
+    val headsetSettings: HeadsetSettingsState = HeadsetSettingsState(),
+    val customEqGainsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
+    val customEqPresets: List<CustomEqPreset> = DefaultCustomEqPresets.all,
+    val activeCustomEqPresetId: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -68,6 +73,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _config = MutableStateFlow(BassEngineConfig())
     private val _activePresetId = MutableStateFlow<String?>(null)
+    private val _customEqGains = MutableStateFlow(listOf(0f, 0f, 0f, 0f, 0f))
+    private val _activeCustomEqPresetId = MutableStateFlow<String?>(null)
     private var prevEqBeforeDsp: DeviceEqPreset = DeviceEqPreset.MUSIC
     private var persistJob: Job? = null
 
@@ -75,8 +82,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val savedConfig = repository.activeConfig.first()
             val savedPresetId = repository.activePresetId.first()
+            val savedCustomGains = repository.savedCustomEqGains.first()
+            val savedCustomEqId = repository.activeCustomEqPresetId.first()
             _config.value = savedConfig
             _activePresetId.value = savedPresetId
+            _customEqGains.value = savedCustomGains
+            _activeCustomEqPresetId.value = savedCustomEqId
             controller.updateEngineConfig(savedConfig)
         }
 
@@ -117,7 +128,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         Triple(frame, trackTitle, voice)
     }
 
-    val uiState: StateFlow<CrusherUiState> = combine(
+    private val customEqFlow = combine(
+        _customEqGains,
+        repository.allCustomEqPresets,
+        _activeCustomEqPresetId
+    ) { gains, presets, activeId ->
+        Triple(gains, presets, activeId)
+    }
+
+    private val baseUiState: StateFlow<CrusherUiState> = combine(
         serviceStateFlow,
         mediaFrameFlow,
         _config,
@@ -139,6 +158,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             presets = presets,
             activePresetId = presetId,
             headsetSettings = voice.headsetSettings
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = CrusherUiState()
+    )
+
+    val uiState: StateFlow<CrusherUiState> = combine(baseUiState, customEqFlow) { base, (gains, eqPresets, eqActiveId) ->
+        base.copy(
+            customEqGainsDb = gains,
+            customEqPresets = eqPresets,
+            activeCustomEqPresetId = eqActiveId
         )
     }.stateIn(
         scope = viewModelScope,
@@ -271,10 +302,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (preset != DeviceEqPreset.BASS_BOOST) {
             prevEqBeforeDsp = preset
         }
-        controller.setDeviceEqPreset(preset)
+        if (preset == DeviceEqPreset.CUSTOM) {
+            controller.setCustomEqGains(_customEqGains.value)
+        } else {
+            controller.setDeviceEqPreset(preset)
+        }
         val wantDsp = preset == DeviceEqPreset.BASS_BOOST
         if (_config.value.dspBassBoost != wantDsp) {
             applyConfigUpdate(_config.value.copy(dspBassBoost = wantDsp), presetId = _activePresetId.value)
+        }
+    }
+
+    fun onUpdateCustomEqBand(bandIndex: Int, gainDb: Float) {
+        if (bandIndex !in 0..4) return
+        val updated = _customEqGains.value.toMutableList().apply {
+            this[bandIndex] = gainDb.coerceIn(-12f, 12f)
+        }
+        _customEqGains.value = updated
+        _activeCustomEqPresetId.value = null
+    }
+
+    fun onCommitCustomEqToHeadset() {
+        val gains = _customEqGains.value
+        controller.setCustomEqGains(gains)
+        if (_config.value.dspBassBoost) {
+            applyConfigUpdate(_config.value.copy(dspBassBoost = false), presetId = _activePresetId.value)
+        }
+        viewModelScope.launch {
+            repository.saveCustomEqGains(gains, _activeCustomEqPresetId.value)
+        }
+    }
+
+    fun onFlattenCustomEq() {
+        val flat = listOf(0f, 0f, 0f, 0f, 0f)
+        _customEqGains.value = flat
+        _activeCustomEqPresetId.value = "eq_flat"
+        onCommitCustomEqToHeadset()
+    }
+
+    fun onSelectCustomEqPreset(preset: CustomEqPreset) {
+        _customEqGains.value = preset.gainsDb
+        _activeCustomEqPresetId.value = preset.id
+        onCommitCustomEqToHeadset()
+    }
+
+    fun onSaveCustomEqPreset(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val gains = _customEqGains.value
+        viewModelScope.launch {
+            val saved = repository.saveCustomEqPreset(trimmed, gains)
+            _activeCustomEqPresetId.value = saved.id
+        }
+    }
+
+    fun onDeleteCustomEqPreset(preset: CustomEqPreset) {
+        if (preset.isBuiltIn) return
+        viewModelScope.launch {
+            repository.deleteCustomEqPreset(preset.id)
+            if (_activeCustomEqPresetId.value == preset.id) {
+                _activeCustomEqPresetId.value = null
+            }
         }
     }
 

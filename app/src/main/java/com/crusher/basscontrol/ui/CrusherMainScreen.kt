@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
@@ -92,6 +94,7 @@ import com.crusher.basscontrol.data.BassControlMode
 import com.crusher.basscontrol.data.BassEngineConfig
 import com.crusher.basscontrol.data.BassPreset
 import com.crusher.basscontrol.data.CrusherWheelAction
+import com.crusher.basscontrol.data.CustomEqPreset
 import com.crusher.basscontrol.data.ThresholdMode
 import com.crusher.basscontrol.ui.components.CrusherPermissions
 import com.crusher.basscontrol.ui.components.PermissionRequestCard
@@ -114,6 +117,7 @@ fun CrusherMainScreen(
         mutableStateOf(CrusherPermissions.missingPermissions(context))
     }
     var showSavePresetDialog by remember { mutableStateOf(false) }
+    var showSaveEqPresetDialog by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -304,14 +308,23 @@ fun CrusherMainScreen(
             onToggleSpatial3d = viewModel::onToggleSpatial3d
         )
 
-        // 5. Headset Settings: ANC / Stay-Aware + Level, On-Device EQ, Multipoint & Button Mapping
+        // 5. Headset Settings: ANC / Stay-Aware + Level, On-Device EQ + Custom 5-Band PEQ, Multipoint & Button Mapping
         HeadsetSettingsCard(
             settings = state.headsetSettings,
+            customEqGainsDb = state.customEqGainsDb,
+            customEqPresets = state.customEqPresets,
+            activeCustomEqPresetId = state.activeCustomEqPresetId,
             isBluetoothConnected = state.connectionState is BluetoothConnectionState.Connected,
             strings = strings,
             onSelectAncMode = viewModel::onSelectAncMode,
             onUpdateAncLevel = viewModel::onUpdateAncLevel,
             onSelectDeviceEq = viewModel::onSelectDeviceEqPreset,
+            onUpdateCustomEqBand = viewModel::onUpdateCustomEqBand,
+            onCommitCustomEq = viewModel::onCommitCustomEqToHeadset,
+            onFlattenCustomEq = viewModel::onFlattenCustomEq,
+            onSelectCustomEqPreset = viewModel::onSelectCustomEqPreset,
+            onDeleteCustomEqPreset = viewModel::onDeleteCustomEqPreset,
+            onSaveCustomEqPresetClick = { showSaveEqPresetDialog = true },
             onToggleMultipoint = viewModel::onToggleMultipoint,
             onQueryButtons = viewModel::onQueryButtonMappings,
             onSetButtonMapping = viewModel::onSetButtonMapping
@@ -348,6 +361,17 @@ fun CrusherMainScreen(
             onConfirm = { name ->
                 viewModel.onSaveCustomPreset(name)
                 showSavePresetDialog = false
+            }
+        )
+    }
+
+    if (showSaveEqPresetDialog) {
+        SavePresetDialog(
+            strings = strings.copy(savePresetDialogTitle = strings.saveEqPresetDialogTitle),
+            onDismiss = { showSaveEqPresetDialog = false },
+            onConfirm = { name ->
+                viewModel.onSaveCustomEqPreset(name)
+                showSaveEqPresetDialog = false
             }
         )
     }
@@ -1263,11 +1287,20 @@ private fun ExtrasCard(
 @Composable
 private fun HeadsetSettingsCard(
     settings: HeadsetSettingsState,
+    customEqGainsDb: List<Float>,
+    customEqPresets: List<CustomEqPreset>,
+    activeCustomEqPresetId: String?,
     isBluetoothConnected: Boolean,
     strings: AppStrings,
     onSelectAncMode: (AncMode) -> Unit,
     onUpdateAncLevel: (AncMode, Int) -> Unit,
     onSelectDeviceEq: (DeviceEqPreset) -> Unit,
+    onUpdateCustomEqBand: (Int, Float) -> Unit,
+    onCommitCustomEq: () -> Unit,
+    onFlattenCustomEq: () -> Unit,
+    onSelectCustomEqPreset: (CustomEqPreset) -> Unit,
+    onDeleteCustomEqPreset: (CustomEqPreset) -> Unit,
+    onSaveCustomEqPresetClick: () -> Unit,
     onToggleMultipoint: (Boolean) -> Unit,
     onQueryButtons: () -> Unit,
     onSetButtonMapping: (HeadsetButton, HeadsetButtonAction) -> Unit
@@ -1384,6 +1417,135 @@ private fun HeadsetSettingsCard(
                             selectedBorderColor = CrusherColors.AccentOrange
                         )
                     )
+                }
+            }
+
+            // 2b. 5-Band Custom Hardware PEQ Editor + Custom EQ Presets
+            if (settings.deviceEqPreset == DeviceEqPreset.CUSTOM) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CrusherColors.Background)
+                        .border(1.dp, CrusherColors.Border, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.customEqTitle,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CrusherColors.TextPrimary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(
+                                onClick = onFlattenCustomEq,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(strings.btnFlatten, fontSize = 11.sp, color = CrusherColors.TextSecondary)
+                            }
+                            TextButton(
+                                onClick = onSaveCustomEqPresetClick,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("+ ${strings.btnSave}", fontSize = 11.sp, color = CrusherColors.TextPrimary)
+                            }
+                        }
+                    }
+
+                    val bandLabels = listOf("60 Hz", "250 Hz", "1 kHz", "4 kHz", "12 kHz")
+                    bandLabels.forEachIndexed { idx, label ->
+                        val gain = customEqGainsDb.getOrElse(idx) { 0f }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CrusherColors.TextSecondary,
+                                modifier = Modifier.width(44.dp)
+                            )
+                            Slider(
+                                value = gain,
+                                onValueChange = { v -> onUpdateCustomEqBand(idx, (v * 2f).roundToInt() / 2f) },
+                                onValueChangeFinished = onCommitCustomEq,
+                                valueRange = -12f..12f,
+                                modifier = Modifier.weight(1f),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = CrusherColors.TextPrimary,
+                                    activeTrackColor = CrusherColors.TextPrimary,
+                                    inactiveTrackColor = CrusherColors.SurfaceElevated
+                                )
+                            )
+                            Text(
+                                text = String.format(java.util.Locale.US, "%+.1f", gain),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CrusherColors.TextPrimary,
+                                modifier = Modifier.width(40.dp)
+                            )
+                        }
+                    }
+
+                    // Custom EQ Presets 2-column chip grid
+                    customEqPresets.chunked(2).forEach { rowPresets ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowPresets.forEach { eqPreset ->
+                                val isSel = eqPreset.id == activeCustomEqPresetId
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { onSelectCustomEqPreset(eqPreset) },
+                                    label = {
+                                        Text(
+                                            text = eqPreset.name,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    trailingIcon = if (!eqPreset.isBuiltIn) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Delete,
+                                                contentDescription = strings.deletePresetDesc,
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable { onDeleteCustomEqPreset(eqPreset) }
+                                            )
+                                        }
+                                    } else null,
+                                    modifier = Modifier.weight(1f),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = CrusherColors.SurfaceElevated,
+                                        labelColor = CrusherColors.TextSecondary,
+                                        selectedContainerColor = CrusherColors.TextPrimary,
+                                        selectedLabelColor = CrusherColors.Background
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSel,
+                                        borderColor = CrusherColors.Border,
+                                        selectedBorderColor = CrusherColors.TextPrimary
+                                    )
+                                )
+                            }
+                            if (rowPresets.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
         }

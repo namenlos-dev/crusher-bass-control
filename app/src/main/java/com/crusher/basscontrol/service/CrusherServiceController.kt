@@ -45,6 +45,7 @@ class CrusherServiceController(context: Context) {
     fun setAncMode(mode: AncMode) = bluetoothManager.setAncMode(mode)
     fun setAncLevel(mode: AncMode, percent: Int) = bluetoothManager.setAncLevel(mode, percent)
     fun setDeviceEqPreset(preset: DeviceEqPreset) = bluetoothManager.setDeviceEqPreset(preset)
+    fun setCustomEqGains(gainsDb: List<Float>) = bluetoothManager.setCustomEqGains(gainsDb)
     fun setMultipointEnabled(enabled: Boolean) = bluetoothManager.setMultipointEnabled(enabled)
     fun queryButtonMappings() = bluetoothManager.queryButtonMappings()
     fun setButtonMapping(button: HeadsetButton, action: HeadsetButtonAction) =

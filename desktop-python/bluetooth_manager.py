@@ -8,9 +8,11 @@ for Skullcandy Crusher ANC 2 (Channel 9 AT commands + Channel 11 Opus voice stre
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import re
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -58,6 +60,135 @@ DEVICE_EQ_PRESETS: List[Tuple[int, str]] = [
     (3, "Podcast"),
     (4, "Custom"),
 ]
+
+CUSTOM_EQ_FREQUENCIES_HZ: List[float] = [60.0, 250.0, 1000.0, 4000.0, 12000.0]
+CUSTOM_EQ_Q: float = 0.91
+
+
+def _pack_airoha_q31_swapped(val_int32: int) -> bytes:
+    """Packs a signed 32-bit fixed-point value into Airoha HiFi3 word-swapped (hi16, lo16) LE bytes."""
+    clamped = max(-0x80000000, min(0x7FFFFFFF, int(val_int32)))
+    u32 = clamped & 0xFFFFFFFF
+    hi16 = (u32 >> 16) & 0xFFFF
+    lo16 = u32 & 0xFFFF
+    return struct.pack("<HH", hi16, lo16)
+
+
+def _compute_peq_rescale_db(gains_db: List[float]) -> float:
+    """Computes peak positive gain across 20..20000 Hz so Airoha DSP never clips."""
+    peak_db = 0.0
+    for f_test in (30.0, 60.0, 120.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 12000.0, 16000.0):
+        total = 0.0
+        for f0, g in zip(CUSTOM_EQ_FREQUENCIES_HZ, gains_db):
+            # Approximate peaking bell magnitude at f_test
+            ratio = (f_test / f0) - (f0 / f_test)
+            weight = 1.0 / (1.0 + (CUSTOM_EQ_Q * ratio) ** 2)
+            total += g * weight
+        if total > peak_db:
+            peak_db = total
+    return max(0.0, peak_db)
+
+
+def race_query_custom_peq_ui() -> bytes:
+    """RACE NVKey read (0xEF00) for the headset's saved 5-band Custom EQ UI values."""
+    return bytes([0x05, 0x5A, 0x06, 0x00, 0x00, 0x0A, 0x00, 0xEF, 0xE8, 0x03])
+
+
+def parse_race_custom_peq_ui(packet: bytes) -> Optional[List[float]]:
+    """Parses NVKey 0xEF00 response into 5 band gains (in dB) for [60, 250, 1000, 4000, 12000] Hz."""
+    # Response: 05 5B BD 00 00 0A B9 00 <5 bytes prefix> <10 * 18-byte bands>
+    if len(packet) < 13 + 5 * 18:
+        return None
+    if packet[0] != 0x05 or packet[1] != 0x5B or packet[4] != 0x00 or packet[5] != 0x0A:
+        return None
+    if packet[6] != 0xB9:
+        return None
+    gains: List[float] = []
+    offset = 13
+    for i in range(5):
+        enabled = packet[offset]
+        gain_x100 = struct.unpack_from("<i", packet, offset + 6)[0]
+        gains.append(max(-12.0, min(12.0, round(gain_x100 / 100.0, 2))) if enabled else 0.0)
+        offset += 18
+    return gains
+
+
+def race_save_custom_peq_ui(gains_db: List[float]) -> bytes:
+    """Builds Airoha RACE 0x0E2B Save PEQ UI Data packet (10 band slots, 5 active)."""
+    g5 = [max(-12.0, min(12.0, float(gains_db[i] if i < len(gains_db) else 0.0))) for i in range(5)]
+    payload = bytearray(b"\x00\x00\x00\x00\x00")
+    for f0, g in zip(CUSTOM_EQ_FREQUENCIES_HZ, g5):
+        freq_x100 = int(round(f0 * 100.0))
+        gain_x100 = int(round(g * 100.0))
+        bw_x100 = int(round((f0 / CUSTOM_EQ_Q) * 100.0))
+        q_x100 = int(round(CUSTOM_EQ_Q * 100.0))
+        payload += struct.pack("<BBiiii", 1, 2, freq_x100, gain_x100, bw_x100, q_x100)
+    # 5 unused slots
+    for _ in range(5):
+        payload += struct.pack("<BBiiii", 0, 2, 0, 0, 0, 0)
+    rescale_x100 = int(round(_compute_peq_rescale_db(g5) * 100.0))
+    payload += struct.pack("<ii", rescale_x100, rescale_x100)
+    length = 2 + len(payload)  # 0x00C3 = 195
+    return bytes([0x05, 0x5A, length & 0xFF, (length >> 8) & 0xFF, 0x2B, 0x0E]) + bytes(payload)
+
+
+def _build_airoha_sr_biquad_block(gains_db: List[float], sample_rate_hz: float) -> bytes:
+    """Builds the 106-byte (0x0035 words) 5-band HiFi3 biquad coefficient block for one sample rate."""
+    # Hardware order observed in official Skullcandy AB1568 capture: [60, 12000, 4000, 1000, 250] Hz
+    order = [0, 4, 3, 2, 1]
+    rescale_db = _compute_peq_rescale_db(gains_db)
+    rescale_lin = 10.0 ** (-rescale_db / 20.0)
+
+    out = bytearray(struct.pack("<H", 5))  # 5 biquad bands
+    prod_b0 = 1.0
+    for idx in order:
+        f0 = CUSTOM_EQ_FREQUENCIES_HZ[idx]
+        g = max(-12.0, min(12.0, float(gains_db[idx] if idx < len(gains_db) else 0.0)))
+        A = 10.0 ** (g / 40.0)
+        w0 = 2.0 * math.pi * f0 / sample_rate_hz
+        alpha = math.sin(w0) / (2.0 * CUSTOM_EQ_Q)
+        cos_w0 = math.cos(w0)
+
+        b0 = 1.0 + alpha * A
+        b1 = -2.0 * cos_w0
+        b2 = 1.0 - alpha * A
+        a0 = 1.0 + alpha / A
+        a1 = -2.0 * cos_w0
+        a2 = 1.0 - alpha / A
+
+        b0_norm = b0 / a0
+        prod_b0 *= b0_norm
+
+        # Store b0-normalized biquad in Q30 (c / 2 in Q31 so |c| <= 2 fits in [-1, 1))
+        c_b0 = 1.0
+        c_b1 = (b1 / b0) / 2.0
+        c_b2 = (b2 / b0) / 2.0
+        c_a1 = (a1 / a0) / 2.0
+        c_a2 = (a2 / a0) / 2.0
+
+        for coeff in (c_b0, c_b1, c_b2, c_a1, c_a2):
+            q31 = int(round(coeff * float(1 << 31)))
+            out += _pack_airoha_q31_swapped(q31)
+
+    # 4-byte global output gain scalar in Q28 (prevents clipping when bands are boosted)
+    total_gain = max(0.05, min(1.0, rescale_lin * prod_b0))
+    out += _pack_airoha_q31_swapped(int(round(total_gain * float(1 << 28))))
+    return bytes(out)
+
+
+def race_set_custom_peq_realtime(gains_db: List[float]) -> bytes:
+    """Builds Airoha RACE 0x0E03 Realtime PEQ Update & Save packet for 44.1 kHz & 48 kHz."""
+    g5 = [max(-12.0, min(12.0, float(gains_db[i] if i < len(gains_db) else 0.0))) for i in range(5)]
+    sr441 = _build_airoha_sr_biquad_block(g5, 44100.0)
+    sr480 = _build_airoha_sr_biquad_block(g5, 48000.0)
+    words_441 = len(sr441) // 2
+    words_480 = len(sr480) // 2
+
+    payload = bytearray(b"\x00\x02\x00\x00\x00")
+    payload += struct.pack("<BBH", 1, 0, words_441) + sr441
+    payload += struct.pack("<BBH", 2, 0, words_480) + sr480
+    length = 2 + len(payload)  # 0x00E3 = 227
+    return bytes([0x05, 0x5A, length & 0xFF, (length >> 8) & 0xFF, 0x03, 0x0E]) + bytes(payload)
 
 
 def race_query_eq() -> bytes:
@@ -741,6 +872,19 @@ class CrusherBluetoothManager:
             daemon=True,
         ).start()
 
+    def set_custom_eq(self, gains_db: List[float]) -> None:
+        """Selects Custom EQ (slot 4), saves 5-band UI values (0x0E2B), and uploads realtime DSP biquads (0x0E03)."""
+        if not self.is_connected:
+            return
+        g5 = [max(-12.0, min(12.0, float(gains_db[i] if i < len(gains_db) else 0.0))) for i in range(5)]
+
+        def _send():
+            self._send_race_command(race_set_eq(4), read_response=True)
+            self._send_race_command(race_save_custom_peq_ui(g5), read_response=True)
+            self._send_race_command(race_set_custom_peq_realtime(g5), read_response=True)
+
+        threading.Thread(target=_send, daemon=True).start()
+
     def set_multipoint(self, enabled: bool) -> None:
         if not self.is_connected:
             return
@@ -758,6 +902,11 @@ class CrusherBluetoothManager:
             idx = parse_race_eq_index(eq_resp)
             if idx in (1, 2, 3, 4):
                 self.on_headset_update("eq", idx)
+        peq_resp = self._send_race_command(race_query_custom_peq_ui(), read_response=True)
+        if peq_resp and self.on_headset_update:
+            gains = parse_race_custom_peq_ui(peq_resp)
+            if gains is not None:
+                self.on_headset_update("custom_eq", gains)
         mp_resp = self._send_race_command(race_query_multipoint(), read_response=True)
         if mp_resp and self.on_headset_update:
             mp = parse_race_multipoint(mp_resp)

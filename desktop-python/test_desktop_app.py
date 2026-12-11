@@ -19,10 +19,13 @@ from bluetooth_manager import (
     level_percent_to_anc_gain_db,
     matches_crusher_device,
     parse_crusher_level_percent,
+    parse_race_custom_peq_ui,
     parse_race_eq_index,
     parse_race_multipoint,
+    race_save_custom_peq_ui,
     race_select_anc_filter,
     race_set_anc_gain_db,
+    race_set_custom_peq_realtime,
     race_set_eq,
     race_set_multipoint,
     should_send_level,
@@ -145,6 +148,26 @@ class TestDesktopCrusherApp(unittest.TestCase):
         self.assertEqual(race_set_anc_gain_db(0.0).hex().upper(), "055A0600060E000F0000")
         self.assertEqual(race_set_anc_gain_db(-20.0).hex().upper(), "055A0600060E000F30F8")
         self.assertAlmostEqual(level_percent_to_anc_gain_db(50), -10.0)
+
+        # Custom 5-Band Hardware PEQ packets (0x0E2B UI save + 0x0E03 Realtime DSP biquads)
+        gains = [6.0, -2.0, -3.0, 2.0, 5.0]
+        ui_pkt = race_save_custom_peq_ui(gains)
+        self.assertEqual(len(ui_pkt), 199)  # 4-byte header + 0x00C3 (195) payload
+        self.assertEqual(ui_pkt[:6].hex().upper(), "055AC3002B0E")
+
+        rt_pkt = race_set_custom_peq_realtime(gains)
+        self.assertEqual(len(rt_pkt), 231)  # 4-byte header + 0x00E3 (227) payload
+        self.assertEqual(rt_pkt[:6].hex().upper(), "055AE300030E")
+
+        # Parse real captured NVKey 0xEF00 response from Crusher ANC 2
+        real_resp = bytes.fromhex(
+            "055BBD00000AB9000000000000010270170000B0040000C11900005B000000"
+            "0102A861000029FEFFFF506B00005B0000000102A086010035FFFFFF42AD0100"
+            "5B0000000102801A0600A800000008B506005B0000000102804F1200C5010000"
+            "191F14005B000000"
+        )
+        parsed_gains = parse_race_custom_peq_ui(real_resp)
+        self.assertEqual(parsed_gains, [12.0, -4.71, -2.03, 1.68, 4.53])
 
     def test_autostart_cross_platform(self):
         with tempfile.TemporaryDirectory() as tmp:

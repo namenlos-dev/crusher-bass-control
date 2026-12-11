@@ -804,6 +804,20 @@ class CrusherBluetoothManager(
         }
     }
 
+    fun setCustomEqGains(gainsDb: List<Float>) {
+        val g5 = List(5) { i -> gainsDb.getOrElse(i) { 0f }.coerceIn(-12f, 12f) }
+        _headsetSettings.value = _headsetSettings.value.copy(
+            deviceEqPreset = DeviceEqPreset.CUSTOM,
+            customEqGainsDb = g5
+        )
+        if (_connectionState.value !is BluetoothConnectionState.Connected) return
+        scope.launch {
+            sendRaceCommand(CrusherProtocol.raceSetEqPreset(DeviceEqPreset.CUSTOM.raceIndex), readResponse = true)
+            sendRaceCommand(CrusherProtocol.raceSaveCustomPeqUi(g5), readResponse = true)
+            sendRaceCommand(CrusherProtocol.raceSetCustomPeqRealtime(g5), readResponse = true)
+        }
+    }
+
     fun setMultipointEnabled(enabled: Boolean) {
         if (_connectionState.value !is BluetoothConnectionState.Connected) return
         _headsetSettings.value = _headsetSettings.value.copy(multipointEnabled = enabled)
@@ -820,6 +834,11 @@ class CrusherBluetoothManager(
                     DeviceEqPreset.fromRaceIndex(idx)?.let { preset ->
                         _headsetSettings.value = _headsetSettings.value.copy(deviceEqPreset = preset)
                     }
+                }
+            }
+            sendRaceCommand(CrusherProtocol.raceQueryCustomPeqUi(), readResponse = true)?.let { resp ->
+                CrusherProtocol.parseRaceCustomPeqUi(resp)?.let { gains ->
+                    _headsetSettings.value = _headsetSettings.value.copy(customEqGainsDb = gains)
                 }
             }
             sendRaceCommand(CrusherProtocol.raceQueryMultipoint(), readResponse = true)?.let { resp ->

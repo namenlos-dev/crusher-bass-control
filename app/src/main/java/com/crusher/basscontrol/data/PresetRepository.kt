@@ -27,6 +27,9 @@ class PresetRepository(private val context: Context) {
         val CUSTOM_PRESETS = stringPreferencesKey("custom_presets_json")
         val ACTIVE_CONFIG = stringPreferencesKey("active_config_json")
         val ACTIVE_PRESET_ID = stringPreferencesKey("active_preset_id")
+        val CUSTOM_EQ_PRESETS = stringPreferencesKey("custom_eq_presets_json")
+        val CUSTOM_EQ_GAINS = stringPreferencesKey("custom_eq_gains_json")
+        val ACTIVE_CUSTOM_EQ_PRESET_ID = stringPreferencesKey("active_custom_eq_preset_id")
     }
 
     val allPresets: Flow<List<BassPreset>> = context.crusherDataStore.data.map { prefs ->
@@ -134,6 +137,69 @@ class PresetRepository(private val context: Context) {
             prefs[Keys.CUSTOM_PRESETS] = json.encodeToString(updated)
             if (prefs[Keys.ACTIVE_PRESET_ID] == presetId) {
                 prefs.remove(Keys.ACTIVE_PRESET_ID)
+            }
+        }
+    }
+
+    val allCustomEqPresets: Flow<List<CustomEqPreset>> = context.crusherDataStore.data.map { prefs ->
+        val raw = prefs[Keys.CUSTOM_EQ_PRESETS]
+        val custom = if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { json.decodeFromString<List<CustomEqPreset>>(raw) }.getOrDefault(emptyList())
+        }
+        DefaultCustomEqPresets.all + custom
+    }
+
+    val savedCustomEqGains: Flow<List<Float>> = context.crusherDataStore.data.map { prefs ->
+        val raw = prefs[Keys.CUSTOM_EQ_GAINS]
+        val decoded = if (raw.isNullOrBlank()) null else runCatching { json.decodeFromString<List<Float>>(raw) }.getOrNull()
+        if (decoded != null && decoded.size == 5) decoded else listOf(0f, 0f, 0f, 0f, 0f)
+    }
+
+    val activeCustomEqPresetId: Flow<String?> = context.crusherDataStore.data.map { prefs ->
+        prefs[Keys.ACTIVE_CUSTOM_EQ_PRESET_ID]
+    }
+
+    suspend fun saveCustomEqGains(gainsDb: List<Float>, presetId: String? = null) {
+        val g5 = List(5) { i -> gainsDb.getOrElse(i) { 0f }.coerceIn(-12f, 12f) }
+        context.crusherDataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_EQ_GAINS] = json.encodeToString(g5)
+            if (presetId != null) {
+                prefs[Keys.ACTIVE_CUSTOM_EQ_PRESET_ID] = presetId
+            } else {
+                prefs.remove(Keys.ACTIVE_CUSTOM_EQ_PRESET_ID)
+            }
+        }
+    }
+
+    suspend fun saveCustomEqPreset(name: String, gainsDb: List<Float>): CustomEqPreset {
+        val g5 = List(5) { i -> gainsDb.getOrElse(i) { 0f }.coerceIn(-12f, 12f) }
+        val newPreset = CustomEqPreset(
+            id = "eq_custom_${UUID.randomUUID()}",
+            name = name.trim(),
+            gainsDb = g5,
+            isBuiltIn = false
+        )
+        context.crusherDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_EQ_PRESETS]?.let {
+                runCatching { json.decodeFromString<List<CustomEqPreset>>(it) }.getOrDefault(emptyList())
+            }.orEmpty()
+            prefs[Keys.CUSTOM_EQ_PRESETS] = json.encodeToString(current + newPreset)
+            prefs[Keys.CUSTOM_EQ_GAINS] = json.encodeToString(g5)
+            prefs[Keys.ACTIVE_CUSTOM_EQ_PRESET_ID] = newPreset.id
+        }
+        return newPreset
+    }
+
+    suspend fun deleteCustomEqPreset(presetId: String) {
+        context.crusherDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_EQ_PRESETS]?.let {
+                runCatching { json.decodeFromString<List<CustomEqPreset>>(it) }.getOrDefault(emptyList())
+            }.orEmpty()
+            prefs[Keys.CUSTOM_EQ_PRESETS] = json.encodeToString(current.filterNot { it.id == presetId })
+            if (prefs[Keys.ACTIVE_CUSTOM_EQ_PRESET_ID] == presetId) {
+                prefs.remove(Keys.ACTIVE_CUSTOM_EQ_PRESET_ID)
             }
         }
     }

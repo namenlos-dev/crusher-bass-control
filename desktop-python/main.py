@@ -49,6 +49,7 @@ from models import (
     BassEngineConfig,
     BassPreset,
     CrusherWheelAction,
+    CustomEqPreset,
     DEFAULT_CONTROL_FREQUENCIES_HZ,
     FrequencyControlPoint,
     MAX_ATTACK_MS,
@@ -345,6 +346,8 @@ class CrusherDesktopWindow(QMainWindow):
         self.stay_aware_level_pct: int = 100
         self.device_eq_idx: int = 1
         self._prev_eq_before_dsp: int = 1
+        self.custom_eq_gains: List[float] = self.storage.load_custom_eq_gains()
+        self.active_custom_eq_preset_id: Optional[str] = self.storage.load_active_custom_eq_preset_id()
         self.multipoint_enabled: bool = True
         self.spatial_audio = DesktopSpatialAudioController()
         self.spatial_backend_label: str = ""
@@ -1085,6 +1088,61 @@ class CrusherDesktopWindow(QMainWindow):
             self.device_eq_buttons[idx] = b
         body.addLayout(eq_row)
 
+        # 2b. Custom 5-Band Hardware PEQ Editor + Custom EQ Presets
+        self.custom_eq_box = QFrame()
+        self.custom_eq_box.setObjectName("InnerBox")
+        ceq_lay = QVBoxLayout(self.custom_eq_box)
+        ceq_lay.setContentsMargins(12, 10, 12, 10)
+        ceq_lay.setSpacing(8)
+
+        ceq_hdr = QHBoxLayout()
+        self.custom_eq_title_lbl = QLabel("Custom EQ (5-Band Headset DSP)")
+        self.custom_eq_title_lbl.setStyleSheet("font-weight: 600; font-size: 11.5px; color: #D1D5DB; background: transparent;")
+        ceq_hdr.addWidget(self.custom_eq_title_lbl, 1)
+
+        self.custom_eq_flat_btn = QPushButton("Flatten")
+        self.custom_eq_flat_btn.setObjectName("Chip")
+        self.custom_eq_flat_btn.clicked.connect(self._on_flatten_custom_eq)
+        ceq_hdr.addWidget(self.custom_eq_flat_btn)
+
+        self.custom_eq_save_btn = QPushButton("+ Save")
+        self.custom_eq_save_btn.setObjectName("Chip")
+        self.custom_eq_save_btn.clicked.connect(self._on_save_custom_eq_preset)
+        ceq_hdr.addWidget(self.custom_eq_save_btn)
+        ceq_lay.addLayout(ceq_hdr)
+
+        self.custom_eq_sliders: List[QSlider] = []
+        self.custom_eq_val_labels: List[QLabel] = []
+        for b_idx, b_lbl in enumerate(("60 Hz", "250 Hz", "1 kHz", "4 kHz", "12 kHz")):
+            r = QHBoxLayout()
+            r.setSpacing(8)
+            fl = QLabel(b_lbl)
+            fl.setFixedWidth(44)
+            fl.setStyleSheet("font-family: Consolas; font-size: 11px; color: #7D828F; background: transparent;")
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(-24, 24)  # -12.0 .. +12.0 dB in 0.5 dB steps
+            sl.setValue(int(round(self.custom_eq_gains[b_idx] * 2.0)))
+            sl.valueChanged.connect(lambda val, i=b_idx: self._on_custom_eq_slider_moved(i, val / 2.0))
+            sl.sliderReleased.connect(self._on_custom_eq_commit_to_headset)
+            vl = QLabel(f"{self.custom_eq_gains[b_idx]:+.1f} dB")
+            vl.setFixedWidth(54)
+            vl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            vl.setStyleSheet("font-family: Consolas; font-size: 11px; font-weight: 600; color: #E5E7EB; background: transparent;")
+            r.addWidget(fl)
+            r.addWidget(sl, 1)
+            r.addWidget(vl)
+            ceq_lay.addLayout(r)
+            self.custom_eq_sliders.append(sl)
+            self.custom_eq_val_labels.append(vl)
+
+        self.custom_eq_presets_grid = QGridLayout()
+        self.custom_eq_presets_grid.setSpacing(5)
+        ceq_lay.addLayout(self.custom_eq_presets_grid)
+        self._rebuild_custom_eq_preset_buttons()
+
+        self.custom_eq_box.hide()
+        body.addWidget(self.custom_eq_box)
+
         # 3. Multipoint Pairing Toggle
         mp_box = QFrame()
         mp_box.setObjectName("InnerBox")
@@ -1316,6 +1374,9 @@ class CrusherDesktopWindow(QMainWindow):
             s["stay_aware_level"] if self.anc_mode == "stay_aware" else s["anc_level"]
         )
         self.device_eq_lbl.setText(s["device_eq"])
+        self.custom_eq_title_lbl.setText(s["custom_eq_title"])
+        self.custom_eq_flat_btn.setText(s["btn_flatten"])
+        self.custom_eq_save_btn.setText(s["btn_save_preset"])
         self.multipoint_lbl.setText(s["multipoint_label"])
         self.multipoint_btn.setChecked(self.multipoint_enabled)
         self.button_map_lbl.setText(s["button_mapping"])
@@ -1745,9 +1806,85 @@ class CrusherDesktopWindow(QMainWindow):
         if idx != 2:
             self._prev_eq_before_dsp = idx
         self.config.dsp_bass_boost = (idx == 2)
-        self.bt.set_device_eq(idx)
+        if idx == 4:
+            self.bt.set_custom_eq(self.custom_eq_gains)
+        else:
+            self.bt.set_device_eq(idx)
         self._refresh_headset_controls()
         self._commit_config()
+
+    def _on_custom_eq_slider_moved(self, band_idx: int, gain_db: float) -> None:
+        if 0 <= band_idx < 5:
+            self.custom_eq_gains[band_idx] = gain_db
+            self.custom_eq_val_labels[band_idx].setText(f"{gain_db:+.1f} dB")
+            self.active_custom_eq_preset_id = None
+
+    def _on_custom_eq_commit_to_headset(self) -> None:
+        self.device_eq_idx = 4
+        self.config.dsp_bass_boost = False
+        self.storage.save_custom_eq_gains(self.custom_eq_gains, self.active_custom_eq_preset_id)
+        self.bt.set_custom_eq(self.custom_eq_gains)
+        self._rebuild_custom_eq_preset_buttons()
+        self._refresh_headset_controls()
+        self._commit_config()
+
+    def _on_flatten_custom_eq(self) -> None:
+        self.custom_eq_gains = [0.0, 0.0, 0.0, 0.0, 0.0]
+        self.active_custom_eq_preset_id = "eq_flat"
+        self._sync_custom_eq_sliders()
+        self._on_custom_eq_commit_to_headset()
+
+    def _on_select_custom_eq_preset(self, preset: CustomEqPreset) -> None:
+        self.custom_eq_gains = list(preset.gains_db)
+        self.active_custom_eq_preset_id = preset.id
+        self._sync_custom_eq_sliders()
+        self._on_custom_eq_commit_to_headset()
+
+    def _on_save_custom_eq_preset(self) -> None:
+        s = get_strings(self.config.language)
+        name, ok = QInputDialog.getText(self, s["save_eq_preset_title"], s["save_eq_preset_prompt"])
+        if ok and name.strip():
+            saved = self.storage.add_custom_eq_preset(name.strip(), self.custom_eq_gains)
+            self.active_custom_eq_preset_id = saved.id
+            self._rebuild_custom_eq_preset_buttons()
+
+    def _on_delete_custom_eq_preset(self, preset_id: str) -> None:
+        self.storage.delete_custom_eq_preset(preset_id)
+        if self.active_custom_eq_preset_id == preset_id:
+            self.active_custom_eq_preset_id = None
+        self._rebuild_custom_eq_preset_buttons()
+
+    def _sync_custom_eq_sliders(self) -> None:
+        for i, sl in enumerate(self.custom_eq_sliders):
+            g = self.custom_eq_gains[i]
+            sl.blockSignals(True)
+            sl.setValue(int(round(g * 2.0)))
+            sl.blockSignals(False)
+            self.custom_eq_val_labels[i].setText(f"{g:+.1f} dB")
+
+    def _rebuild_custom_eq_preset_buttons(self) -> None:
+        while self.custom_eq_presets_grid.count():
+            item = self.custom_eq_presets_grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        presets = self.storage.list_custom_eq_presets()
+        for i, preset in enumerate(presets):
+            row_w = QWidget()
+            rl = QHBoxLayout(row_w)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(3)
+            btn = QPushButton(preset.name)
+            btn.setObjectName("Chip")
+            btn.setProperty("selectedOrange", preset.id == self.active_custom_eq_preset_id)
+            btn.clicked.connect(lambda _=False, p=preset: self._on_select_custom_eq_preset(p))
+            rl.addWidget(btn, 1)
+            if not preset.is_built_in:
+                del_btn = QPushButton("×")
+                del_btn.setObjectName("Chip")
+                del_btn.setFixedWidth(26)
+                del_btn.clicked.connect(lambda _=False, pid=preset.id: self._on_delete_custom_eq_preset(pid))
+                rl.addWidget(del_btn)
+            self.custom_eq_presets_grid.addWidget(row_w, i // 2, i % 2)
 
     def _on_multipoint_toggle(self) -> None:
         self.multipoint_enabled = not self.multipoint_enabled
@@ -1779,6 +1916,9 @@ class CrusherDesktopWindow(QMainWindow):
                 self.engine.update_config(self.config)
             self._refresh_headset_controls()
             self._refresh_all_controls()
+        elif kind == "custom_eq" and isinstance(value, list) and len(value) == 5:
+            self.custom_eq_gains = [float(v) for v in value]
+            self._sync_custom_eq_sliders()
         elif kind == "multipoint" and isinstance(value, bool):
             self.multipoint_enabled = value
             self._refresh_headset_controls()
@@ -1816,6 +1956,7 @@ class CrusherDesktopWindow(QMainWindow):
             btn.setProperty("selectedOrange", sel)
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+        self.custom_eq_box.setVisible(self.device_eq_idx == 4)
 
         self.multipoint_btn.setChecked(self.multipoint_enabled)
 

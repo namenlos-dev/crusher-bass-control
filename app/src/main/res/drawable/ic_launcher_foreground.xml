@@ -1,31 +1,110 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer headphone arc in vibrant Orange -->
+
+    <!-- Soft ambient acoustic glow behind center bass wave -->
+    <path android:pathData="M54,60m-16,0a16,16 0,1 1,32 0a16,16 0,1 1,-32 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="60"
+                android:gradientRadius="16"
+                android:startColor="#30ECEEF2"
+                android:endColor="#00ECEEF2" />
+        </aapt:attr>
+    </path>
+
+    <!-- Brushed-silver headband outer arch -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#FF7A00"
-        android:strokeWidth="5.5"
+        android:strokeWidth="5.2"
         android:strokeLineCap="round"
-        android:pathData="M31,58 C31,42 41,31 54,31 C67,31 77,42 77,58" />
-    <!-- Left earcup -->
+        android:pathData="M31,56 C31,39 41,29 54,29 C67,29 77,39 77,56">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="31"
+                android:startY="29"
+                android:endX="77"
+                android:endY="56"
+                android:startColor="#F2F4F8"
+                android:centerColor="#A8AEB9"
+                android:endColor="#D8DCE4" />
+        </aapt:attr>
+    </path>
+
+    <!-- Inner dark headband cushion accent -->
     <path
-        android:fillColor="#F5F7FA"
-        android:pathData="M28,55 h7 a4,4 0,0 1,4 4 v14 a4,4 0,0 1,-4 4 h-7 a5,5 0,0 1,-5 -5 v-12 a5,5 0,0 1,5 -5 z" />
-    <!-- Right earcup -->
+        android:fillColor="#00000000"
+        android:strokeColor="#1D2027"
+        android:strokeWidth="2.0"
+        android:strokeLineCap="round"
+        android:pathData="M35.5,53 C35.5,41 43.5,33.5 54,33.5 C64.5,33.5 72.5,41 72.5,53" />
+
+    <!-- Metallic brushed yoke hinges (left & right) -->
     <path
-        android:fillColor="#F5F7FA"
-        android:pathData="M73,55 h7 a5,5 0,0 1,5 5 v12 a5,5 0,0 1,-5 5 h-7 a4,4 0,0 1,-4 -4 v-14 a4,4 0,0 1,4 -4 z" />
-    <!-- Bass equalizer bars in Blue & Orange -->
+        android:fillColor="#D4D8E1"
+        android:pathData="M29.2,51 h3.6 a1.4,1.4 0,0 1,1.4 1.4 v6.2 a1.4,1.4 0,0 1,-1.4 1.4 h-3.6 a1.4,1.4 0,0 1,-1.4 -1.4 v-6.2 a1.4,1.4 0,0 1,1.4 -1.4 z" />
     <path
-        android:fillColor="#2997FF"
-        android:pathData="M45,58 h4 v14 h-4 z" />
+        android:fillColor="#D4D8E1"
+        android:pathData="M75.2,51 h3.6 a1.4,1.4 0,0 1,1.4 1.4 v6.2 a1.4,1.4 0,0 1,-1.4 1.4 h-3.6 a1.4,1.4 0,0 1,-1.4 -1.4 v-6.2 a1.4,1.4 0,0 1,1.4 -1.4 z" />
+
+    <!-- Left sculpted matte-obsidian earcup -->
     <path
-        android:fillColor="#FF7A00"
-        android:pathData="M52,48 h4 v24 h-4 z" />
+        android:strokeColor="#9AA0AE"
+        android:strokeWidth="1.2"
+        android:pathData="M29.5,55 h5.5 a4,4 0,0 1,4 4 v13 a4,4 0,0 1,-4 4 h-5.5 a5.5,5.5 0,0 1,-5.5 -5.5 v-10 a5.5,5.5 0,0 1,5.5 -5.5 z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="24"
+                android:startY="55"
+                android:endX="39"
+                android:endY="76"
+                android:startColor="#3A3F4A"
+                android:endColor="#17191E" />
+        </aapt:attr>
+    </path>
+
+    <!-- Right sculpted matte-obsidian earcup -->
     <path
-        android:fillColor="#2997FF"
-        android:pathData="M59,54 h4 v18 h-4 z" />
+        android:strokeColor="#9AA0AE"
+        android:strokeWidth="1.2"
+        android:pathData="M73,55 h5.5 a5.5,5.5 0,0 1,5.5 5.5 v10 a5.5,5.5 0,0 1,-5.5 5.5 h-5.5 a4,4 0,0 1,-4 -4 v-13 a4,4 0,0 1,4 -4 z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="69"
+                android:startY="55"
+                android:endX="84"
+                android:endY="76"
+                android:startColor="#3A3F4A"
+                android:endColor="#17191E" />
+        </aapt:attr>
+    </path>
+
+    <!-- Glowing platinum haptic bass wave curve in center -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#48FFFFFF"
+        android:strokeWidth="5.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M43,64 C46,64 47.5,52 50.5,52 C53.5,52 54.5,70 57.5,70 C60.5,70 62,64 65,64" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F4F5F8"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M43,64 C46,64 47.5,52 50.5,52 C53.5,52 54.5,70 57.5,70 C60.5,70 62,64 65,64" />
+
+    <!-- Subtle emerald live status LED on right earcup -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M79,71 m-1.4,0 a1.4,1.4 0,1 1,2.8 0 a1.4,1.4 0,1 1,-2.8 0" />
 </vector>
