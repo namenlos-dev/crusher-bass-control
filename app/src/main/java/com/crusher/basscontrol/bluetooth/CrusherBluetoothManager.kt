@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -311,7 +313,17 @@ class CrusherBluetoothManager(
     }
 
     suspend fun stopVoiceStream() = withContext(Dispatchers.IO) {
+        val job = voiceReaderJob
         stopVoiceStreamInternal(sendStopCommand = true)
+        if (job != null) {
+            withTimeoutOrNull(400L) {
+                job.cancelAndJoin()
+            }
+        }
+    }
+
+    fun stopVoiceStreamImmediate() {
+        stopVoiceStreamInternal(sendStopCommand = false)
     }
 
     @SuppressLint("MissingPermission")
@@ -400,13 +412,15 @@ class CrusherBluetoothManager(
     }
 
     private fun stopVoiceStreamInternal(sendStopCommand: Boolean) {
-        voiceReaderJob?.cancel()
+        val job = voiceReaderJob
         voiceReaderJob = null
+        job?.cancel()
 
         if (sendStopCommand && _connectionState.value is BluetoothConnectionState.Connected) {
             rawCommandChannel.trySend(QueuedCommand.Raw(CrusherProtocol.cmdVoiceStopSpp()))
         }
 
+        // Closing the socket first unblocks stream.read() immediately
         try {
             voiceSocket?.close()
         } catch (_: IOException) {
@@ -527,46 +541,65 @@ class CrusherBluetoothManager(
         writerJob?.cancel()
         writerJob = scope.launch {
             while (isActive) {
-                // Prioritize raw control commands (init, query, forced pause/zero)
-                val rawCmd = rawCommandChannel.tryReceive().getOrNull()
-                if (rawCmd != null) {
-                    val response = transmitAndWaitAck(rawCmd.payload)
-                    rawCmd.completion?.complete(response)
+                // Prioritize any immediately queued raw control command (init, query, forced pause/zero)
+                val immediateRaw = rawCommandChannel.tryReceive().getOrNull()
+                if (immediateRaw != null) {
+                    val response = transmitAndWaitAck(immediateRaw.payload)
+                    immediateRaw.completion?.complete(response)
                     continue
                 }
 
-                // Process latest level update if available
-                val levelCmd = latestLevelChannel.tryReceive().getOrNull()
-                if (levelCmd != null) {
-                    val now = System.currentTimeMillis()
-                    val lastLevel = lastSentLevelAtomic.get()
-                    val lastTime = lastSentTimeMsAtomic.get()
-
-                    if (CrusherProtocol.shouldSendLevel(
-                            newLevel = levelCmd.level,
-                            lastSentLevel = lastLevel,
-                            nowMs = now,
-                            lastSentTimeMs = lastTime,
-                            force = levelCmd.force
-                        )
-                    ) {
-                        transmitAndWaitAck(CrusherProtocol.cmdSetLevel(levelCmd.level))
-                        lastSentLevelAtomic.set(levelCmd.level)
-                        headsetLevelBaseline = levelCmd.level
-                        _lastSentLevel.value = levelCmd.level
-                    } else if (levelCmd.level != lastLevel &&
-                        (now - lastTime) < CrusherProtocol.MIN_PACKET_INTERVAL_MS
-                    ) {
-                        // Re-queue if we only skipped due to the 50 ms interval, so the latest value isn't lost
-                        val waitMs = CrusherProtocol.MIN_PACKET_INTERVAL_MS - (now - lastTime)
-                        delay(waitMs.coerceIn(5L, CrusherProtocol.MIN_PACKET_INTERVAL_MS))
-                        latestLevelChannel.trySend(levelCmd)
+                // Event-driven suspend: zero CPU wakeups when idle (replaces 10 ms busy-poll)
+                select<Unit> {
+                    rawCommandChannel.onReceive { rawCmd ->
+                        val response = transmitAndWaitAck(rawCmd.payload)
+                        rawCmd.completion?.complete(response)
                     }
-                    continue
+                    latestLevelChannel.onReceive { levelCmd ->
+                        handleQueuedLevel(levelCmd)
+                    }
                 }
+            }
+        }
+    }
 
-                // Idle briefly before polling channels again (low CPU, responsive within 10ms)
-                delay(10L)
+    private suspend fun handleQueuedLevel(levelCmd: QueuedCommand.Level) {
+        val now = System.currentTimeMillis()
+        val lastLevel = lastSentLevelAtomic.get()
+        val lastTime = lastSentTimeMsAtomic.get()
+
+        if (CrusherProtocol.shouldSendLevel(
+                newLevel = levelCmd.level,
+                lastSentLevel = lastLevel,
+                nowMs = now,
+                lastSentTimeMs = lastTime,
+                force = levelCmd.force
+            )
+        ) {
+            transmitAndWaitAck(CrusherProtocol.cmdSetLevel(levelCmd.level))
+            lastSentLevelAtomic.set(levelCmd.level)
+            headsetLevelBaseline = levelCmd.level
+            _lastSentLevel.value = levelCmd.level
+        } else if (levelCmd.level != lastLevel &&
+            (now - lastTime) < CrusherProtocol.MIN_PACKET_INTERVAL_MS
+        ) {
+            // Wait remaining interval only if a newer command hasn't already superseded this one
+            val waitMs = CrusherProtocol.MIN_PACKET_INTERVAL_MS - (now - lastTime)
+            delay(waitMs.coerceIn(5L, CrusherProtocol.MIN_PACKET_INTERVAL_MS))
+            val latestNow = latestLevelChannel.tryReceive().getOrNull() ?: levelCmd
+            val nowAfter = System.currentTimeMillis()
+            if (CrusherProtocol.shouldSendLevel(
+                    newLevel = latestNow.level,
+                    lastSentLevel = lastSentLevelAtomic.get(),
+                    nowMs = nowAfter,
+                    lastSentTimeMs = lastSentTimeMsAtomic.get(),
+                    force = latestNow.force
+                )
+            ) {
+                transmitAndWaitAck(CrusherProtocol.cmdSetLevel(latestNow.level))
+                lastSentLevelAtomic.set(latestNow.level)
+                headsetLevelBaseline = latestNow.level
+                _lastSentLevel.value = latestNow.level
             }
         }
     }

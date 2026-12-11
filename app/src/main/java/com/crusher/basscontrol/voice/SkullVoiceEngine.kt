@@ -174,8 +174,12 @@ class SkullVoiceEngine(
         private const val DIRECT_COMMAND_COOLDOWN_MS = 900L
     }
 
+    private val voskLock = Any()
     private var model: Model? = null
     private var recognizer: Recognizer? = null
+
+    @Volatile
+    private var isReleased: Boolean = false
 
     @Volatile
     private var ignoreAudioUntilMs: Long = 0L
@@ -197,34 +201,38 @@ class SkullVoiceEngine(
 
     fun start(modelDir: File): Boolean {
         release()
-        return try {
-            val loadedModel = Model(modelDir.absolutePath)
-            val rec = Recognizer(loadedModel, SAMPLE_RATE_HZ)
-            model = loadedModel
-            recognizer = rec
-            ignoreAudioUntilMs = 0L
-            pendingResetAfterPling = false
-            commandWindowUntilMs = 0L
-            badgeHoldUntilMs = 0L
-            lastDirectCommandMs = 0L
-            lastShownTranscript = ""
-            onStateChanged(VoiceControlState.ListeningForWakeWord)
-            Log.d(TAG, "Vosk offline recognizer initialized")
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to initialize Vosk recognizer", e)
-            release()
-            onStateChanged(VoiceControlState.Error("Sprach-Engine Fehler: ${e.localizedMessage ?: "Unbekannt"}"))
-            false
+        return synchronized(voskLock) {
+            try {
+                val loadedModel = Model(modelDir.absolutePath)
+                val rec = Recognizer(loadedModel, SAMPLE_RATE_HZ)
+                model = loadedModel
+                recognizer = rec
+                isReleased = false
+                ignoreAudioUntilMs = 0L
+                pendingResetAfterPling = false
+                commandWindowUntilMs = 0L
+                badgeHoldUntilMs = 0L
+                lastDirectCommandMs = 0L
+                lastShownTranscript = ""
+                onStateChanged(VoiceControlState.ListeningForWakeWord)
+                Log.d(TAG, "Vosk offline recognizer initialized")
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to initialize Vosk recognizer", e)
+                releaseLocked()
+                onStateChanged(VoiceControlState.Error("Sprach-Engine Fehler: ${e.localizedMessage ?: "Unbekannt"}"))
+                false
+            }
         }
     }
 
     /**
      * Feeds 16 kHz 16-bit signed LE Mono PCM bytes into Vosk.
+     * All native JNI calls are serialized under [voskLock] so [release] can never
+     * close the native Recognizer/Model while acceptWaveForm is in flight (prevents SIGABRT).
      */
     fun acceptPcm16k(pcmBytes: ByteArray) {
-        val rec = recognizer ?: return
-        if (pcmBytes.isEmpty()) return
+        if (isReleased || pcmBytes.isEmpty()) return
 
         val now = SystemClock.elapsedRealtime()
 
@@ -237,10 +245,7 @@ class SkullVoiceEngine(
         if (pendingResetAfterPling) {
             pendingResetAfterPling = false
             lastShownTranscript = ""
-            try {
-                rec.reset()
-            } catch (_: Exception) {
-            }
+            resetRecognizerSafely()
         }
 
         if (commandWindowUntilMs > 0L && now > commandWindowUntilMs) {
@@ -253,63 +258,81 @@ class SkullVoiceEngine(
             onStateChanged(VoiceControlState.ListeningForWakeWord)
         }
 
-        try {
-            val isFinal = rec.acceptWaveForm(pcmBytes, pcmBytes.size)
-            val finalText = if (isFinal) extractField(rec.result, "text") else ""
-            val partialText = if (!isFinal) extractField(rec.partialResult, "partial") else ""
-            val text = if (isFinal) finalText else partialText
-            if (text.isBlank()) return
-
-            val inCommandWindow = commandWindowUntilMs > now
-
-            if (inCommandWindow) {
-                // Show live recognized words in UI while waiting for command
-                val cleaned = VoiceCommandParser.stripWakeWord(text).ifBlank { text }
-                if (cleaned != lastShownTranscript) {
-                    lastShownTranscript = cleaned
-                    onStateChanged(VoiceControlState.ListeningForCommand(cleaned))
-                }
-
-                val cmd = VoiceCommandParser.parseCommand(cleaned)
-                if (cmd != null) {
-                    triggerCommand(cmd, now)
-                    rec.reset()
-                }
-                return
-            }
-
-            // Outside command window: check for "Computer" wake word first
-            if (VoiceCommandParser.containsWakeWord(text)) {
-                val remainder = VoiceCommandParser.stripWakeWord(text)
-                val inlineCmd = VoiceCommandParser.parseCommand(remainder)
-                if (inlineCmd != null) {
-                    onWakeWordDetected()
-                    triggerCommand(inlineCmd, now)
-                    ignoreAudioUntilMs = now + PLING_GUARD_MS
-                    pendingResetAfterPling = true
+        val text = synchronized(voskLock) {
+            val rec = recognizer
+            if (isReleased || rec == null) return
+            try {
+                val isFinal = rec.acceptWaveForm(pcmBytes, pcmBytes.size)
+                if (isFinal) {
+                    extractField(rec.result, "text")
                 } else {
-                    onWakeWordDetected()
-                    ignoreAudioUntilMs = now + PLING_GUARD_MS
-                    pendingResetAfterPling = true
-                    commandWindowUntilMs = now + PLING_GUARD_MS + COMMAND_WINDOW_MS
-                    lastShownTranscript = ""
-                    onStateChanged(VoiceControlState.ListeningForCommand(""))
+                    extractField(rec.partialResult, "partial")
                 }
-                rec.reset()
-                return
+            } catch (e: Exception) {
+                Log.w(TAG, "Vosk recognition error: ${e.message}")
+                ""
+            }
+        }
+
+        if (text.isBlank() || isReleased) return
+
+        val inCommandWindow = commandWindowUntilMs > now
+
+        if (inCommandWindow) {
+            // Show live recognized words in UI while waiting for command
+            val cleaned = VoiceCommandParser.stripWakeWord(text).ifBlank { text }
+            if (cleaned != lastShownTranscript) {
+                lastShownTranscript = cleaned
+                onStateChanged(VoiceControlState.ListeningForCommand(cleaned))
             }
 
-            // Direct wake-word-free commands: Pause, Weiter, Zurück, Lauter, Leiser
-            if ((now - lastDirectCommandMs) >= DIRECT_COMMAND_COOLDOWN_MS) {
-                val directCmd = VoiceCommandParser.parseDirectCommand(text)
-                if (directCmd != null) {
-                    lastDirectCommandMs = now
-                    triggerCommand(directCmd, now)
-                    rec.reset()
-                }
+            val cmd = VoiceCommandParser.parseCommand(cleaned)
+            if (cmd != null) {
+                triggerCommand(cmd, now)
+                resetRecognizerSafely()
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Vosk recognition error: ${e.message}")
+            return
+        }
+
+        // Outside command window: check for "Computer" wake word first
+        if (VoiceCommandParser.containsWakeWord(text)) {
+            val remainder = VoiceCommandParser.stripWakeWord(text)
+            val inlineCmd = VoiceCommandParser.parseCommand(remainder)
+            if (inlineCmd != null) {
+                onWakeWordDetected()
+                triggerCommand(inlineCmd, now)
+                ignoreAudioUntilMs = now + PLING_GUARD_MS
+                pendingResetAfterPling = true
+            } else {
+                onWakeWordDetected()
+                ignoreAudioUntilMs = now + PLING_GUARD_MS
+                pendingResetAfterPling = true
+                commandWindowUntilMs = now + PLING_GUARD_MS + COMMAND_WINDOW_MS
+                lastShownTranscript = ""
+                onStateChanged(VoiceControlState.ListeningForCommand(""))
+            }
+            resetRecognizerSafely()
+            return
+        }
+
+        // Direct wake-word-free commands: Pause, Weiter, Zurück, Lauter, Leiser
+        if ((now - lastDirectCommandMs) >= DIRECT_COMMAND_COOLDOWN_MS) {
+            val directCmd = VoiceCommandParser.parseDirectCommand(text)
+            if (directCmd != null) {
+                lastDirectCommandMs = now
+                triggerCommand(directCmd, now)
+                resetRecognizerSafely()
+            }
+        }
+    }
+
+    private fun resetRecognizerSafely() {
+        synchronized(voskLock) {
+            if (isReleased) return
+            try {
+                recognizer?.reset()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -332,16 +355,25 @@ class SkullVoiceEngine(
     }
 
     fun release() {
-        try {
-            recognizer?.close()
-        } catch (_: Exception) {
+        isReleased = true
+        synchronized(voskLock) {
+            releaseLocked()
         }
-        try {
-            model?.close()
-        } catch (_: Exception) {
-        }
+    }
+
+    private fun releaseLocked() {
+        val rec = recognizer
+        val mod = model
         recognizer = null
         model = null
+        try {
+            rec?.close()
+        } catch (_: Exception) {
+        }
+        try {
+            mod?.close()
+        } catch (_: Exception) {
+        }
         ignoreAudioUntilMs = 0L
         pendingResetAfterPling = false
         commandWindowUntilMs = 0L

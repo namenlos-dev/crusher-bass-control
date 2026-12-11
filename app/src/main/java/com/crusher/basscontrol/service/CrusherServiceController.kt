@@ -2,6 +2,9 @@ package com.crusher.basscontrol.service
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
+import android.media.Spatializer
+import android.os.Build
 import androidx.core.content.ContextCompat
 import com.crusher.basscontrol.audio.EngineAnalysisFrame
 import com.crusher.basscontrol.audio.FrequencyBoostEngine
@@ -74,11 +77,35 @@ class CrusherServiceController(context: Context) {
     private val _lastVoiceCommand = MutableStateFlow<String?>(null)
     val lastVoiceCommand: StateFlow<String?> = _lastVoiceCommand.asStateFlow()
 
+    @Volatile
+    private var _isUiVisible: Boolean = true
+    val isUiVisible: Boolean get() = _isUiVisible
+
+    fun setUiVisible(visible: Boolean) {
+        _isUiVisible = visible
+        if (visible) {
+            refreshSystemSpatialAudio()
+        }
+    }
+
     private val _systemSpatialAudio = MutableStateFlow(false to false) // (available, enabled)
     val systemSpatialAudio: StateFlow<Pair<Boolean, Boolean>> = _systemSpatialAudio.asStateFlow()
 
-    internal fun setSystemSpatialAudioState(available: Boolean, enabled: Boolean) {
-        _systemSpatialAudio.value = available to enabled
+    fun refreshSystemSpatialAudio() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
+            try {
+                val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val spatializer = audioManager.spatializer
+                val available = spatializer.immersiveAudioLevel != Spatializer.SPATIALIZER_IMMERSIVE_LEVEL_NONE &&
+                    spatializer.isAvailable
+                val active = available && spatializer.isEnabled
+                _systemSpatialAudio.value = available to active
+            } catch (_: Exception) {
+                _systemSpatialAudio.value = false to false
+            }
+        } else {
+            _systemSpatialAudio.value = false to false
+        }
     }
 
     fun isCrusherAlreadyConnected(): Boolean = bluetoothManager.isCrusherAlreadyConnected()
@@ -106,12 +133,6 @@ class CrusherServiceController(context: Context) {
 
     fun updateEngineConfig(config: BassEngineConfig) {
         boostEngine.updateConfig(config)
-        if (_isServiceRunning.value) {
-            val intent = Intent(appContext, CrusherForegroundService::class.java).apply {
-                action = CrusherForegroundService.ACTION_SYNC_SPATIAL_3D
-            }
-            appContext.startService(intent)
-        }
     }
 
     /**
@@ -137,7 +158,7 @@ class CrusherServiceController(context: Context) {
             val intent = Intent(appContext, CrusherForegroundService::class.java).apply {
                 action = CrusherForegroundService.ACTION_SYNC_VOICE_CONTROL
             }
-            appContext.startService(intent)
+            runCatching { appContext.startService(intent) }
         }
     }
 
@@ -198,13 +219,13 @@ class CrusherServiceController(context: Context) {
         val intent = Intent(appContext, CrusherForegroundService::class.java).apply {
             action = CrusherForegroundService.ACTION_TOGGLE_PAUSE
         }
-        appContext.startService(intent)
+        runCatching { appContext.startService(intent) }
     }
 
     fun disconnectAndStop() {
         val intent = Intent(appContext, CrusherForegroundService::class.java).apply {
             action = CrusherForegroundService.ACTION_DISCONNECT_AND_STOP
         }
-        appContext.startService(intent)
+        runCatching { appContext.startService(intent) }
     }
 }

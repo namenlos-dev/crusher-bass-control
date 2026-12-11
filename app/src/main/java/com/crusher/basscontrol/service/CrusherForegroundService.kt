@@ -11,10 +11,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
-import android.media.Spatializer
 import android.os.Build
 import android.os.IBinder
-import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -57,9 +55,6 @@ class CrusherForegroundService : Service() {
         const val ACTION_TOGGLE_PAUSE = "com.crusher.basscontrol.action.TOGGLE_PAUSE"
         const val ACTION_DISCONNECT_AND_STOP = "com.crusher.basscontrol.action.DISCONNECT_AND_STOP"
         const val ACTION_SYNC_VOICE_CONTROL = "com.crusher.basscontrol.action.SYNC_VOICE_CONTROL"
-        const val ACTION_SYNC_SPATIAL_3D = "com.crusher.basscontrol.action.SYNC_SPATIAL_3D"
-
-        private const val NOTIFICATION_MIN_UPDATE_INTERVAL_MS = 500L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -73,7 +68,6 @@ class CrusherForegroundService : Service() {
     @Volatile
     private var isVoicePipelineRunning = false
 
-    private var lastNotificationUpdateMs = 0L
     private var lastTrackKey: String? = null
     private var isTrackReceiverRegistered = false
 
@@ -229,9 +223,19 @@ class CrusherForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            // Never restart in background after LMK kill (avoids Android 14/15/16 FGS SecurityException)
+            Log.w(TAG, "Service restarted with null intent in background; stopping cleanly")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        when (intent.action) {
             ACTION_START_AND_CONNECT -> {
-                promoteToForeground()
+                if (!promoteToForeground()) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 controller.setServiceRunning(true)
                 controller.setPausedState(false)
                 controller.setVisualizerError(null)
@@ -245,7 +249,7 @@ class CrusherForegroundService : Service() {
                     controller.boostEngine.resetEnvelope()
                     controller.bluetoothManager.sendZeroLevel()
                 }
-                updateNotification(force = true)
+                updateNotification()
             }
 
             ACTION_DISCONNECT_AND_STOP -> {
@@ -258,39 +262,64 @@ class CrusherForegroundService : Service() {
                 }
             }
 
-            ACTION_SYNC_SPATIAL_3D -> {
-                syncSpatial3dEffect()
-            }
-
             else -> {
-                promoteToForeground()
+                if (!promoteToForeground()) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 controller.setServiceRunning(true)
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun promoteToForeground() {
+    private fun promoteToForeground(): Boolean {
         val notification = buildNotification(
             state = controller.connectionState.value,
-            level = controller.lastSentLevel.value,
             paused = controller.isPaused.value
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val serviceTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fullTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            startForeground(NOTIFICATION_ID, notification, serviceTypes)
+            try {
+                startForeground(NOTIFICATION_ID, notification, fullTypes)
+                true
+            } catch (se: SecurityException) {
+                // Android 14/15/16 denies microphone FGS when started from background (e.g. ACL_CONNECTED).
+                // Fall back gracefully to connectedDevice-only so Bluetooth bass control still works without crashing.
+                Log.w(TAG, "Microphone FGS denied in background; falling back to connectedDevice only: ${se.message}")
+                try {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                    )
+                    true
+                } catch (e: Exception) {
+                    Log.e(TAG, "Connected-device FGS fallback failed: ${e.message}")
+                    false
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Foreground service promotion not allowed: ${e.message}")
+                false
+            }
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            try {
+                startForeground(NOTIFICATION_ID, notification)
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "startForeground failed: ${e.message}")
+                false
+            }
         }
     }
 
     private fun startSession() {
         // Start audio FFT capture immediately so the live visualizer responds even while connecting
         startAudioCapture()
-        syncSpatial3dEffect()
+        controller.refreshSystemSpatialAudio()
 
         serviceScope.launch {
             // Ensure saved voice-control preference is restored even if started via ACL_CONNECTED receiver
@@ -303,7 +332,7 @@ class CrusherForegroundService : Service() {
             if (connected) {
                 syncVoicePipeline()
             }
-            updateNotification(force = true)
+            updateNotification()
         }
     }
 
@@ -337,11 +366,11 @@ class CrusherForegroundService : Service() {
                 controller.setPausedState(true)
                 controller.boostEngine.resetEnvelope()
                 controller.bluetoothManager.sendZeroLevel()
-                updateNotification(force = true)
+                updateNotification()
             },
             onBassResume = {
                 controller.setPausedState(false)
-                updateNotification(force = true)
+                updateNotification()
             },
             onBassFullAuto = {
                 controller.setPausedState(false)
@@ -422,12 +451,16 @@ class CrusherForegroundService : Service() {
 
         audioCapture = AudioVisualizerCapture(
             onFftFrame = { fft, samplingRateMilliHz, timestampMs ->
+                val uiVisible = controller.isUiVisible
                 val frame = controller.boostEngine.processFft(
                     fft = fft,
                     samplingRateMilliHz = samplingRateMilliHz,
-                    timestampMs = timestampMs
+                    timestampMs = timestampMs,
+                    includeDisplayBins = uiVisible
                 )
-                controller.publishAnalysisFrame(frame)
+                if (uiVisible) {
+                    controller.publishAnalysisFrame(frame)
+                }
 
                 if (!controller.isPaused.value &&
                     controller.connectionState.value is BluetoothConnectionState.Connected
@@ -440,29 +473,6 @@ class CrusherForegroundService : Service() {
             }
         )
         audioCapture?.start()
-    }
-
-    /**
-     * Queries the standard Android Spatializer API (API 32+, OEM-agnostic) and reports
-     * live OS Spatial Audio status to the UI without using the deprecated Virtualizer class.
-     */
-    private fun syncSpatial3dEffect() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
-            try {
-                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                val spatializer = audioManager.spatializer
-                val available = spatializer.immersiveAudioLevel != Spatializer.SPATIALIZER_IMMERSIVE_LEVEL_NONE &&
-                    spatializer.isAvailable
-                val active = available && spatializer.isEnabled
-                controller.setSystemSpatialAudioState(available = available, enabled = active)
-                Log.d(TAG, "Android Spatializer status: available=$available, enabled=$active")
-            } catch (e: Exception) {
-                Log.w(TAG, "Spatializer query failed: ${e.message}")
-                controller.setSystemSpatialAudioState(available = false, enabled = false)
-            }
-        } else {
-            controller.setSystemSpatialAudioState(available = false, enabled = false)
-        }
     }
 
     private fun stopSessionAndSelf() {
@@ -484,16 +494,13 @@ class CrusherForegroundService : Service() {
         serviceScope.launch {
             combine(
                 controller.connectionState,
-                controller.lastSentLevel,
                 controller.isPaused
-            ) { state, level, paused ->
-                Triple(state, level, paused)
-            }.collect { (state, level, paused) ->
+            ) { state, paused ->
+                state to paused
+            }.collect { (state, paused) ->
                 if (controller.isServiceRunning.value) {
                     updateNotification(
-                        force = state !is BluetoothConnectionState.Connected,
                         state = state,
-                        level = level,
                         paused = paused
                     )
                 }
@@ -502,22 +509,14 @@ class CrusherForegroundService : Service() {
     }
 
     private fun updateNotification(
-        force: Boolean = false,
         state: BluetoothConnectionState = controller.connectionState.value,
-        level: Int = controller.lastSentLevel.value,
         paused: Boolean = controller.isPaused.value
     ) {
-        val now = SystemClock.elapsedRealtime()
-        if (!force && (now - lastNotificationUpdateMs) < NOTIFICATION_MIN_UPDATE_INTERVAL_MS) {
-            return
-        }
-        lastNotificationUpdateMs = now
-        notificationManager.notify(NOTIFICATION_ID, buildNotification(state, level, paused))
+        notificationManager.notify(NOTIFICATION_ID, buildNotification(state, paused))
     }
 
     private fun buildNotification(
         state: BluetoothConnectionState,
-        level: Int,
         paused: Boolean
     ): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
@@ -553,7 +552,7 @@ class CrusherForegroundService : Service() {
         val statusText = when {
             paused -> "Pausiert • Level: 0 / 100"
             state is BluetoothConnectionState.Connected ->
-                "Verbunden (${state.deviceName}) • Level: $level / 100"
+                "Verbunden (${state.deviceName}) • Aktiv"
             state is BluetoothConnectionState.Connecting ->
                 "Verbinde mit ${state.deviceName}…"
             state is BluetoothConnectionState.Error ->
@@ -598,6 +597,7 @@ class CrusherForegroundService : Service() {
         }
         audioCapture?.stop()
         audioCapture = null
+        controller.bluetoothManager.stopVoiceStreamImmediate()
         voiceEngine?.release()
         voiceEngine = null
         opusDecoder?.release()

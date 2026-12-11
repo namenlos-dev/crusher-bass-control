@@ -190,6 +190,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = CrusherUiState()
     )
 
+    fun setUiVisible(visible: Boolean) {
+        controller.setUiVisible(visible)
+    }
+
     fun tryAutoConnectIfCrusherConnected() {
         if (userManuallyDisconnected) return
         if (controller.isServiceRunning.value) return

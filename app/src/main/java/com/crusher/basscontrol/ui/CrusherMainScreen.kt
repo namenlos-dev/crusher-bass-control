@@ -155,15 +155,24 @@ fun CrusherMainScreen(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                missingPermissions = CrusherPermissions.missingPermissions(context)
-                if (missingPermissions.isEmpty()) {
-                    viewModel.tryAutoConnectIfCrusherConnected()
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setUiVisible(true)
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.setUiVisible(true)
+                    missingPermissions = CrusherPermissions.missingPermissions(context)
+                    if (missingPermissions.isEmpty()) {
+                        viewModel.tryAutoConnectIfCrusherConnected()
+                    }
                 }
+                Lifecycle.Event.ON_STOP -> viewModel.setUiVisible(false)
+                else -> {}
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            viewModel.setUiVisible(false)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     val isConn = state.connectionState is BluetoothConnectionState.Connected

@@ -27,42 +27,42 @@ class CrusherProtocolTest {
 
     @Test
     fun shouldSendLevel_enforcesRateLimitAndDeltaRules() {
-        // Too soon (< 50 ms)
+        // Too soon (< 75 ms)
         assertFalse(
             CrusherProtocol.shouldSendLevel(
                 newLevel = 50,
                 lastSentLevel = 10,
-                nowMs = 1_040L,
+                nowMs = 1_060L,
                 lastSentTimeMs = 1_000L
             )
         )
 
-        // Delta too small (< 3)
+        // Delta too small (< 4)
         assertFalse(
             CrusherProtocol.shouldSendLevel(
-                newLevel = 52,
+                newLevel = 53,
                 lastSentLevel = 50,
                 nowMs = 1_100L,
                 lastSentTimeMs = 1_000L
             )
         )
 
-        // Delta >= 3 and interval >= 50 ms -> send
+        // Delta >= 4 and interval >= 75 ms -> send
         assertTrue(
             CrusherProtocol.shouldSendLevel(
-                newLevel = 53,
+                newLevel = 54,
                 lastSentLevel = 50,
-                nowMs = 1_050L,
+                nowMs = 1_075L,
                 lastSentTimeMs = 1_000L
             )
         )
 
-        // Zero level always sent if previous level was non-zero (even if delta < 3)
+        // Zero level always sent if previous level was non-zero (even if delta < 4)
         assertTrue(
             CrusherProtocol.shouldSendLevel(
                 newLevel = 0,
                 lastSentLevel = 2,
-                nowMs = 1_060L,
+                nowMs = 1_080L,
                 lastSentTimeMs = 1_000L
             )
         )
@@ -72,7 +72,7 @@ class CrusherProtocolTest {
             CrusherProtocol.shouldSendLevel(
                 newLevel = 0,
                 lastSentLevel = 0,
-                nowMs = 1_060L,
+                nowMs = 1_080L,
                 lastSentTimeMs = 1_000L
             )
         )

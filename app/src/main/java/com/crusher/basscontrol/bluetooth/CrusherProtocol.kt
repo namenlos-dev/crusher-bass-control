@@ -29,8 +29,8 @@ object CrusherProtocol {
     const val TARGET_DEVICE_NAME: String = "Crusher ANC 2"
     const val TARGET_MAC_PREFIX: String = "30:E1:AA"
 
-    const val MIN_PACKET_INTERVAL_MS: Long = 50L
-    const val MIN_LEVEL_DELTA: Int = 3
+    const val MIN_PACKET_INTERVAL_MS: Long = 75L
+    const val MIN_LEVEL_DELTA: Int = 4
     const val ACK_TIMEOUT_MS: Long = 120L
 
     const val CRLF: String = "\r\n"

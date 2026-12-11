@@ -84,6 +84,18 @@ internal class MultipointThresholdController(private val bandCount: Int) {
     private val ringBuffer = Array(WINDOW_CAPACITY) { FloatArray(bandCount) }
     private var sampleCount = 0
     private var writeIndex = 0
+    private var framesSincePercentileRecalc = 0
+
+    // Pre-allocated scratch buffers so update() & recentDynamicSpanDb() allocate zero arrays per frame
+    private val floorDbs = FloatArray(bandCount) { DEFAULT_INITIAL_DB }
+    private val p70Dbs = FloatArray(bandCount) { DEFAULT_INITIAL_DB }
+    private val peakDbs = FloatArray(bandCount) { DEFAULT_INITIAL_DB }
+    private val spans = FloatArray(bandCount) { 8f }
+    private val colScratch = FloatArray(WINDOW_CAPACITY)
+    private val targetsScratch = FloatArray(bandCount)
+    private val bassPeaksScratch = FloatArray(minOf(7, bandCount))
+    private val peaksScratch = FloatArray(WINDOW_CAPACITY)
+    private var cachedDynamicSpanDb = 8f
 
     private var silenceStartMs = -1L
     private val smoothedThresholds = FloatArray(bandCount) { DEFAULT_INITIAL_DB }
@@ -96,6 +108,12 @@ internal class MultipointThresholdController(private val bandCount: Int) {
     fun reset() {
         sampleCount = 0
         writeIndex = 0
+        framesSincePercentileRecalc = 0
+        cachedDynamicSpanDb = 8f
+        floorDbs.fill(DEFAULT_INITIAL_DB)
+        p70Dbs.fill(DEFAULT_INITIAL_DB)
+        peakDbs.fill(DEFAULT_INITIAL_DB)
+        spans.fill(8f)
         silenceStartMs = -1L
         smoothedThresholds.fill(DEFAULT_INITIAL_DB)
         lastUpdateMs = -1L
@@ -139,21 +157,34 @@ internal class MultipointThresholdController(private val bandCount: Int) {
             sampleCount++
         }
 
-        val floorDbs = FloatArray(bandCount)
-        val p70Dbs = FloatArray(bandCount)
-        val peakDbs = FloatArray(bandCount)
-        val spans = FloatArray(bandCount)
-        val col = FloatArray(sampleCount)
-
-        for (b in 0 until bandCount) {
-            for (s in 0 until sampleCount) {
-                col[s] = ringBuffer[s][b]
+        // Recompute sorted percentiles every 4th frame (~5 Hz) once calibrated; cuts sorting CPU by 75%
+        val shouldRecalc = sampleCount < 20 || framesSincePercentileRecalc == 0
+        framesSincePercentileRecalc = (framesSincePercentileRecalc + 1) and 3
+        if (shouldRecalc) {
+            for (b in 0 until bandCount) {
+                for (s in 0 until sampleCount) {
+                    colScratch[s] = ringBuffer[s][b]
+                }
+                colScratch.sort(0, sampleCount)
+                floorDbs[b] = percentile(colScratch, sampleCount, 0.25f)
+                p70Dbs[b] = percentile(colScratch, sampleCount, 0.70f)
+                peakDbs[b] = percentile(colScratch, sampleCount, 0.92f)
+                spans[b] = (peakDbs[b] - floorDbs[b]).coerceAtLeast(3f)
             }
-            col.sort()
-            floorDbs[b] = percentile(col, 0.25f)
-            p70Dbs[b] = percentile(col, 0.70f)
-            peakDbs[b] = percentile(col, 0.92f)
-            spans[b] = (peakDbs[b] - floorDbs[b]).coerceAtLeast(3f)
+            if (sampleCount >= 4) {
+                for (s in 0 until sampleCount) {
+                    var m = BassEngineConfig.MIN_DB
+                    for (b in 0 until bandCount) {
+                        if (ringBuffer[s][b] > m) m = ringBuffer[s][b]
+                    }
+                    peaksScratch[s] = m
+                }
+                peaksScratch.sort(0, sampleCount)
+                cachedDynamicSpanDb = (
+                    percentile(peaksScratch, sampleCount, 0.92f) -
+                        percentile(peaksScratch, sampleCount, 0.25f)
+                    ).coerceAtLeast(1f)
+            }
         }
 
         val resolved = if (requestedMode == ThresholdMode.AUTO) {
@@ -164,7 +195,7 @@ internal class MultipointThresholdController(private val bandCount: Int) {
 
         val sens = sensitivity.coerceIn(0f, 1f)
         val sensBiasDb = (sens - 0.45f) * 14f
-        val targets = FloatArray(bandCount)
+        val targets = targetsScratch
         val outputScale: Float
 
         when (resolved) {
@@ -246,11 +277,13 @@ internal class MultipointThresholdController(private val bandCount: Int) {
         peakDbs: FloatArray,
         spans: FloatArray
     ): ThresholdMode {
-        val bassCount = minOf(7, bandCount) // 20..85 Hz
-        val bassPeaks = FloatArray(bassCount) { peakDbs[it] }
-        bassPeaks.sort()
-        val maxBassPeak = bassPeaks.last()
-        val medianBassPeak = percentile(bassPeaks, 0.50f)
+        val bassCount = bassPeaksScratch.size // 20..85 Hz
+        for (i in 0 until bassCount) {
+            bassPeaksScratch[i] = peakDbs[i]
+        }
+        bassPeaksScratch.sort(0, bassCount)
+        val maxBassPeak = bassPeaksScratch[bassCount - 1]
+        val medianBassPeak = percentile(bassPeaksScratch, bassCount, 0.50f)
         val peakConcentration = maxBassPeak - medianBassPeak
 
         var maxSpan = 0f
@@ -282,26 +315,14 @@ internal class MultipointThresholdController(private val bandCount: Int) {
         return autoResolvedMode
     }
 
-    fun recentDynamicSpanDb(): Float {
-        if (sampleCount < 4) return 8f
-        val peaks = FloatArray(sampleCount)
-        for (s in 0 until sampleCount) {
-            var m = BassEngineConfig.MIN_DB
-            for (b in 0 until bandCount) {
-                if (ringBuffer[s][b] > m) m = ringBuffer[s][b]
-            }
-            peaks[s] = m
-        }
-        peaks.sort()
-        return (percentile(peaks, 0.92f) - percentile(peaks, 0.25f)).coerceAtLeast(1f)
-    }
+    fun recentDynamicSpanDb(): Float = if (sampleCount < 4) 8f else cachedDynamicSpanDb
 
-    private fun percentile(sorted: FloatArray, p: Float): Float {
-        if (sorted.isEmpty()) return DEFAULT_INITIAL_DB
-        if (sorted.size == 1) return sorted[0]
-        val idx = ((sorted.size - 1) * p).coerceIn(0f, (sorted.size - 1).toFloat())
+    private fun percentile(sorted: FloatArray, length: Int, p: Float): Float {
+        if (length <= 0) return DEFAULT_INITIAL_DB
+        if (length == 1) return sorted[0]
+        val idx = ((length - 1) * p).coerceIn(0f, (length - 1).toFloat())
         val low = idx.toInt()
-        val high = (low + 1).coerceAtMost(sorted.lastIndex)
+        val high = (low + 1).coerceAtMost(length - 1)
         val frac = idx - low
         return sorted[low] + frac * (sorted[high] - sorted[low])
     }
@@ -573,6 +594,13 @@ class FrequencyBoostEngine(
     private var envelopeValue: Float = 0f
     private var lastTimestampMs: Long = -1L
 
+    // Pre-allocated primitive FFT scratch buffers (eliminates per-frame ArrayList boxing & FloatArray GC churn)
+    private val rawFreqsBuf = FloatArray(64)
+    private val rawDbsBuf = FloatArray(64)
+    private val binFreqsBuf = FloatArray(DISPLAY_BIN_COUNT) { i -> BassEngineConfig.SPECTRUM_MIN_HZ + i * 5f }
+    private val binDbsBuf = FloatArray(DISPLAY_BIN_COUNT)
+    private val bandDbsBuf = FloatArray(DEFAULT_CONTROL_FREQUENCIES_HZ.size)
+
     fun updateConfig(newConfig: BassEngineConfig) {
         config = newConfig.copy(
             controlPoints = newConfig.controlPoints.sortedBy { it.frequencyHz },
@@ -653,7 +681,8 @@ class FrequencyBoostEngine(
     fun processFft(
         fft: ByteArray,
         samplingRateMilliHz: Int,
-        timestampMs: Long
+        timestampMs: Long,
+        includeDisplayBins: Boolean = true
     ): EngineAnalysisFrame {
         val currentConfig = config
         val n = fft.size
@@ -665,39 +694,40 @@ class FrequencyBoostEngine(
         val binResolutionHz = sampleRateHz / n.toDouble()
         val halfN = n / 2
 
-        val rawFreqs = ArrayList<Float>(16)
-        val rawDbs = ArrayList<Float>(16)
-
+        var rawCount = 0
         val dcMag = abs(fft[0].toFloat()) * 0.25f
-        rawFreqs.add(0f)
-        rawDbs.add(magnitudeToDb(dcMag))
+        rawFreqsBuf[rawCount] = 0f
+        rawDbsBuf[rawCount] = magnitudeToDb(dcMag)
+        rawCount++
 
         for (k in 1 until halfN) {
+            if (rawCount >= rawFreqsBuf.size) break
             val freqHz = (k * binResolutionHz).toFloat()
             val real = fft[2 * k].toFloat()
             val imag = fft[2 * k + 1].toFloat()
             val magnitude = hypot(real, imag)
             val db = magnitudeToDb(magnitude)
 
-            rawFreqs.add(freqHz)
-            rawDbs.add(db)
+            rawFreqsBuf[rawCount] = freqHz
+            rawDbsBuf[rawCount] = db
+            rawCount++
             if (freqHz > 260f) break
         }
 
-        val binFreqs = FloatArray(DISPLAY_BIN_COUNT)
-        val binDbs = FloatArray(DISPLAY_BIN_COUNT)
+        val binFreqs = binFreqsBuf
+        val binDbs = binDbsBuf
         var peakDb = BassEngineConfig.MIN_DB
 
         for (i in 0 until DISPLAY_BIN_COUNT) {
-            val freqHz = BassEngineConfig.SPECTRUM_MIN_HZ + i * 5f
-            val db = interpolateDbFromRawBins(freqHz, rawFreqs, rawDbs)
-            binFreqs[i] = freqHz
+            val freqHz = binFreqs[i]
+            val db = interpolateDbFromRawBins(freqHz, rawFreqsBuf, rawDbsBuf, rawCount)
             binDbs[i] = db
             if (db > peakDb) peakDb = db
         }
 
-        val bandDbs = FloatArray(DEFAULT_CONTROL_FREQUENCIES_HZ.size) { idx ->
-            interpolateDbFromRawBins(DEFAULT_CONTROL_FREQUENCIES_HZ[idx], rawFreqs, rawDbs)
+        val bandDbs = bandDbsBuf
+        for (idx in DEFAULT_CONTROL_FREQUENCIES_HZ.indices) {
+            bandDbs[idx] = interpolateDbFromRawBins(DEFAULT_CONTROL_FREQUENCIES_HZ[idx], rawFreqsBuf, rawDbsBuf, rawCount)
         }
 
         // 1. Multipoint 10-band Threshold (Auto/Boost/Kick/Soft vs Manual)
@@ -780,7 +810,7 @@ class FrequencyBoostEngine(
         }
 
         // 3. Evaluate each bin against its frequency-specific threshold with punchy 14 dB headroom
-        val displayBins = ArrayList<SpectrumBin>(DISPLAY_BIN_COUNT)
+        val displayBins = if (includeDisplayBins) ArrayList<SpectrumBin>(DISPLAY_BIN_COUNT) else null
         var maxWeightedLevel = 0f
         var weightedEnergySum = 0f
         var activeBinCount = 0
@@ -810,19 +840,21 @@ class FrequencyBoostEngine(
                 }
             }
 
-            val normalized = ((db - BassEngineConfig.MIN_DB) /
-                (BassEngineConfig.MAX_DB - BassEngineConfig.MIN_DB)).coerceIn(0f, 1f)
+            if (displayBins != null) {
+                val normalized = ((db - BassEngineConfig.MIN_DB) /
+                    (BassEngineConfig.MAX_DB - BassEngineConfig.MIN_DB)).coerceIn(0f, 1f)
 
-            displayBins.add(
-                SpectrumBin(
-                    frequencyHz = freqHz,
-                    db = db,
-                    normalizedLevel = normalized,
-                    curveBoostPercent = boost,
-                    thresholdDb = binThr,
-                    isTriggering = aboveThreshold
+                displayBins.add(
+                    SpectrumBin(
+                        frequencyHz = freqHz,
+                        db = db,
+                        normalizedLevel = normalized,
+                        curveBoostPercent = boost,
+                        thresholdDb = binThr,
+                        isTriggering = aboveThreshold
+                    )
                 )
-            )
+            }
         }
 
         val meanActive = if (activeBinCount > 0) weightedEnergySum / activeBinCount else 0f
@@ -849,7 +881,7 @@ class FrequencyBoostEngine(
             effectiveControlPoints = effectiveControlPoints,
             detectedSignatureLabel = signatureLabel,
             dominantFrequencyHz = dominantFreq,
-            displaySpectrum = displayBins
+            displaySpectrum = displayBins ?: emptyList()
         )
     }
 
@@ -892,14 +924,15 @@ class FrequencyBoostEngine(
 
     private fun interpolateDbFromRawBins(
         targetFreq: Float,
-        freqs: List<Float>,
-        dbs: List<Float>
+        freqs: FloatArray,
+        dbs: FloatArray,
+        count: Int
     ): Float {
-        if (freqs.isEmpty()) return BassEngineConfig.MIN_DB
-        if (targetFreq <= freqs.first()) return dbs.first()
-        if (targetFreq >= freqs.last()) return dbs.last()
+        if (count <= 0) return BassEngineConfig.MIN_DB
+        if (targetFreq <= freqs[0]) return dbs[0]
+        if (targetFreq >= freqs[count - 1]) return dbs[count - 1]
 
-        for (i in 0 until freqs.lastIndex) {
+        for (i in 0 until count - 1) {
             val f0 = freqs[i]
             val f1 = freqs[i + 1]
             if (targetFreq in f0..f1) {
