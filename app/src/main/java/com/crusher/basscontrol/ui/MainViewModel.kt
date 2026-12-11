@@ -79,6 +79,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeCustomEqPresetId = MutableStateFlow<String?>(null)
     private var prevEqBeforeDsp: DeviceEqPreset = DeviceEqPreset.MUSIC
     private var userManuallyDisconnected: Boolean = false
+    private var lastAutoConnectAttemptMs: Long = 0L
     private var persistJob: Job? = null
 
     init {
@@ -196,11 +197,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun tryAutoConnectIfCrusherConnected() {
         if (userManuallyDisconnected) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if ((now - lastAutoConnectAttemptMs) < 2_500L) return
         if (controller.isServiceRunning.value) return
         if (controller.connectionState.value is BluetoothConnectionState.Connected ||
             controller.connectionState.value is BluetoothConnectionState.Connecting
         ) return
         if (controller.isCrusherAlreadyConnected()) {
+            lastAutoConnectAttemptMs = now
             onConnectClick()
         }
     }

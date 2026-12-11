@@ -149,6 +149,14 @@ class CrusherBluetoothManager(
      */
     @SuppressLint("MissingPermission")
     suspend fun connect(targetDevice: BluetoothDevice? = null): Boolean = connectionMutex.withLock {
+        if (_connectionState.value is BluetoothConnectionState.Connected &&
+            socket?.isConnected == true &&
+            readerJob?.isActive == true
+        ) {
+            Log.d(TAG, "Already connected to Crusher ANC 2; skipping duplicate connect")
+            return true
+        }
+
         val adapter = bluetoothAdapter
         if (adapter == null) {
             _connectionState.value = BluetoothConnectionState.Error("Bluetooth wird nicht unterstützt")
@@ -186,38 +194,88 @@ class CrusherBluetoothManager(
                     // Ignore if BLUETOOTH_SCAN isn't granted yet
                 }
 
-                val connectedSocket = openRfcommSocket(device)
-                connectedDevice = device
-                socket = connectedSocket
-                outputStream = connectedSocket.outputStream
-                inputStream = connectedSocket.inputStream
-
-                lastSentLevelAtomic.set(-1)
-                lastSentTimeMsAtomic.set(0L)
-                _lastSentLevel.value = 0
-
-                startReaderLoop(connectedSocket.inputStream)
-                startWriterLoop()
-
-                // Protocol initialization: AT.CRUSHER=on\r\n and query AT.CRUSHER?\r\n
-                suppressWheelEventsUntilMs = System.currentTimeMillis() + 800L
-                val initAck = sendRawCommandAndAwait(CrusherProtocol.cmdEnableCrusher())
-                Log.d(TAG, "AT.CRUSHER=on response: $initAck")
-
-                val queryResp = sendRawCommandAndAwait(CrusherProtocol.cmdQueryCrusher())
-                Log.d(TAG, "AT.CRUSHER? response: $queryResp")
-                _lastDeviceResponse.value = queryResp ?: initAck
-                suppressWheelEventsUntilMs = System.currentTimeMillis() + 250L
-
-                _connectionState.value = BluetoothConnectionState.Connected(
-                    deviceName = deviceName,
-                    macAddress = macAddress
+                // Try direct RFCOMM Channel 9 first (exact Crusher ANC 2 AT channel),
+                // then fall back to SPP UUID. Verify the socket stays open and responds
+                // so a rejected/wrong SDP channel automatically falls through to the next candidate.
+                val candidates: List<Pair<String, () -> BluetoothSocket>> = listOf(
+                    "RFCOMM Channel ${CrusherProtocol.RFCOMM_CHANNEL}" to {
+                        val method = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                        method.invoke(device, CrusherProtocol.RFCOMM_CHANNEL) as BluetoothSocket
+                    },
+                    "insecure RFCOMM Channel ${CrusherProtocol.RFCOMM_CHANNEL}" to {
+                        val method = device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
+                        method.invoke(device, CrusherProtocol.RFCOMM_CHANNEL) as BluetoothSocket
+                    },
+                    "secure SPP UUID" to {
+                        device.createRfcommSocketToServiceRecord(CrusherProtocol.SPP_UUID)
+                    },
+                    "insecure SPP UUID" to {
+                        device.createInsecureRfcommSocketToServiceRecord(CrusherProtocol.SPP_UUID)
+                    }
                 )
-                // Query initial Headset Settings (EQ, Multipoint, Buttons) in background without blocking connect
-                scope.launch {
-                    queryHeadsetSettings()
+
+                var lastError: String? = null
+                for ((label, socketFactory) in candidates) {
+                    var candidateSocket: BluetoothSocket? = null
+                    try {
+                        candidateSocket = socketFactory()
+                        candidateSocket.connect()
+                        Log.d(TAG, "Opened socket via $label")
+
+                        connectedDevice = device
+                        socket = candidateSocket
+                        outputStream = candidateSocket.outputStream
+                        inputStream = candidateSocket.inputStream
+
+                        lastSentLevelAtomic.set(-1)
+                        lastSentTimeMsAtomic.set(0L)
+                        _lastSentLevel.value = 0
+
+                        startReaderLoop(candidateSocket.inputStream)
+                        startWriterLoop()
+
+                        // Protocol initialization: AT.CRUSHER=on\r\n and query AT.CRUSHER?\r\n
+                        suppressWheelEventsUntilMs = System.currentTimeMillis() + 800L
+                        val initAck = sendRawCommandAndAwait(CrusherProtocol.cmdEnableCrusher())
+                        Log.d(TAG, "[$label] AT.CRUSHER=on response: $initAck")
+
+                        val queryResp = sendRawCommandAndAwait(CrusherProtocol.cmdQueryCrusher())
+                        Log.d(TAG, "[$label] AT.CRUSHER? response: $queryResp")
+
+                        val alive = candidateSocket.isConnected &&
+                            readerJob?.isActive == true &&
+                            socket === candidateSocket
+                        if (alive && (initAck != null || queryResp != null)) {
+                            _lastDeviceResponse.value = queryResp ?: initAck
+                            suppressWheelEventsUntilMs = System.currentTimeMillis() + 250L
+                            _connectionState.value = BluetoothConnectionState.Connected(
+                                deviceName = deviceName,
+                                macAddress = macAddress
+                            )
+                            scope.launch {
+                                queryHeadsetSettings()
+                            }
+                            return@withContext true
+                        }
+
+                        lastError = "$label sofort geschlossen (Kanal belegt?)"
+                        Log.w(TAG, "Socket via $label closed or gave no AT response (alive=$alive); trying next candidate...")
+                        closeSocketInternal()
+                    } catch (e: Exception) {
+                        lastError = e.localizedMessage ?: e.javaClass.simpleName
+                        Log.w(TAG, "$label failed: $lastError")
+                        try {
+                            candidateSocket?.close()
+                        } catch (_: IOException) {
+                        }
+                        closeSocketInternal()
+                    }
                 }
-                true
+
+                _connectionState.value = BluetoothConnectionState.Error(
+                    "Verbindung fehlgeschlagen (${lastError ?: "Kanal 9 blockiert"}) – andere App/PC trennen oder Kopfhörer kurz neu starten"
+                )
+                false
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to connect to Crusher ANC 2", e)
                 closeSocketInternal()
@@ -227,40 +285,6 @@ class CrusherBluetoothManager(
                 false
             }
         }
-    }
-
-    /**
-     * Opens an RFCOMM socket using standard SPP UUID, with fallbacks to insecure SPP
-     * and direct RFCOMM Channel 9 reflection if SDP lookup fails on the device.
-     */
-    @SuppressLint("MissingPermission")
-    private fun openRfcommSocket(device: BluetoothDevice): BluetoothSocket {
-        // 1. Standard secure SPP UUID
-        try {
-            val s = device.createRfcommSocketToServiceRecord(CrusherProtocol.SPP_UUID)
-            s.connect()
-            Log.d(TAG, "Connected via secure SPP UUID")
-            return s
-        } catch (e: IOException) {
-            Log.w(TAG, "Secure SPP UUID failed (${e.message}), trying insecure SPP...")
-        }
-
-        // 2. Insecure SPP UUID
-        try {
-            val s = device.createInsecureRfcommSocketToServiceRecord(CrusherProtocol.SPP_UUID)
-            s.connect()
-            Log.d(TAG, "Connected via insecure SPP UUID")
-            return s
-        } catch (e: IOException) {
-            Log.w(TAG, "Insecure SPP UUID failed (${e.message}), trying RFCOMM Channel ${CrusherProtocol.RFCOMM_CHANNEL}...")
-        }
-
-        // 3. Direct RFCOMM Channel 9 fallback
-        val method = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-        val fallbackSocket = method.invoke(device, CrusherProtocol.RFCOMM_CHANNEL) as BluetoothSocket
-        fallbackSocket.connect()
-        Log.d(TAG, "Connected via RFCOMM Channel ${CrusherProtocol.RFCOMM_CHANNEL}")
-        return fallbackSocket
     }
 
     /**
@@ -927,6 +951,16 @@ class CrusherBluetoothManager(
         writerJob = null
         readerJob?.cancel()
         readerJob = null
+
+        while (rawCommandChannel.tryReceive().isSuccess) {
+            // drain stale queued commands from dead connection
+        }
+        while (latestLevelChannel.tryReceive().isSuccess) {
+            // drain stale levels
+        }
+        while (incomingLines.tryReceive().isSuccess) {
+            // drain stale incoming lines
+        }
 
         try {
             inputStream?.close()
