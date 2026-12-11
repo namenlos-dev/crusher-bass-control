@@ -60,7 +60,12 @@ from models import (
     PresetStorage,
     ThresholdMode,
 )
-from spectrum_widget import HapticRingGauge, SpectrumCurveCanvas
+from spectrum_widget import (
+    HapticRingGauge,
+    HeadsetIllustrationWidget,
+    SpectrumCurveCanvas,
+    ToggleSwitch,
+)
 from system_media import DesktopTtsSpeaker, SystemMediaController, play_wake_ding
 from voice_control import OpusFrameDecoder, SkullVoiceEngine, VoiceCommand, VoskModelManager
 
@@ -77,158 +82,236 @@ QScrollArea {
     background-color: #0A0B0D;
     border: none;
 }
+QScrollBar:vertical {
+    background: transparent;
+    width: 6px;
+    margin: 4px 2px 4px 0px;
+}
+QScrollBar::handle:vertical {
+    background: #262930;
+    border-radius: 3px;
+    min-height: 28px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #3B404C;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: transparent;
+    height: 0px;
+}
+QScrollBar:horizontal {
+    height: 0px;
+    background: transparent;
+}
 QFrame#TopBar {
     background-color: #0A0B0D;
-    border-bottom: 1px solid #1C1E23;
+    border-bottom: 1px solid #181A1F;
 }
 QFrame#Card {
-    background-color: #141518;
-    border: 1px solid #23252A;
-    border-radius: 16px;
+    background-color: #131417;
+    border: 1px solid #212329;
+    border-radius: 18px;
 }
 QFrame#InnerBox {
     background-color: #0E0F12;
-    border: 1px solid #202227;
+    border: 1px solid #1E2026;
     border-radius: 12px;
 }
+QFrame#Hairline {
+    background-color: #1E2026;
+    max-height: 1px;
+    min-height: 1px;
+}
 QLabel#BrandTitle {
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 800;
-    letter-spacing: 2px;
+    letter-spacing: 2.2px;
     color: #F3F4F6;
     background: transparent;
 }
 QLabel#BrandSub {
     font-size: 13px;
     font-weight: 400;
-    color: #717682;
+    color: #6B707D;
     background: transparent;
 }
 QLabel#Title {
-    font-size: 20px;
-    font-weight: 600;
+    font-size: 22px;
+    font-weight: 500;
     color: #F3F4F6;
     background: transparent;
 }
 QLabel#SectionTitle {
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 700;
-    letter-spacing: 1.5px;
-    color: #717682;
+    letter-spacing: 1.8px;
+    color: #686D7A;
     background: transparent;
 }
 QLabel#Muted {
-    color: #8B909C;
-    font-size: 12px;
+    color: #7D828F;
+    font-size: 11.5px;
+    background: transparent;
+}
+QLabel#IconBadge {
+    background-color: #1A1C21;
+    border: 1px solid #262932;
+    border-radius: 9px;
+    color: #C8CDD6;
+    font-size: 13px;
+    font-weight: 700;
+}
+QLabel#MetaKey {
+    color: #5C616E;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    background: transparent;
+}
+QLabel#MetaVal {
+    color: #D1D5DB;
+    font-family: "Consolas", monospace;
+    font-size: 11px;
+    font-weight: 600;
     background: transparent;
 }
 QLabel#StatusPill {
-    background-color: #141518;
-    border: 1px solid #262930;
+    background-color: #131417;
+    border: 1px solid #24272F;
     border-radius: 13px;
     padding: 4px 12px;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 700;
-    letter-spacing: 1px;
-    color: #8B909C;
+    letter-spacing: 1.2px;
+    color: #7D828F;
 }
 QLabel#StatusPill[connected="true"] {
-    background-color: #101D17;
-    border: 1px solid #1F4030;
+    background-color: #0E1A14;
+    border: 1px solid #1C3B2B;
     color: #34D399;
 }
 QLabel#LevelBadge {
-    background-color: #1B1D22;
-    border: 1px solid #2A2D35;
+    background-color: #181A1F;
+    border: 1px solid #262932;
     border-radius: 8px;
-    padding: 4px 10px;
+    padding: 3px 9px;
     font-family: "Consolas", monospace;
-    font-weight: bold;
-    color: #ECEEF2;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #E5E7EB;
 }
 QLineEdit {
     background-color: #0E0F12;
-    border: 1px solid #252830;
-    border-radius: 8px;
+    border: 1px solid #22252D;
+    border-radius: 9px;
     padding: 6px 10px;
-    color: #F3F4F6;
+    color: #E5E7EB;
     font-family: "Consolas", monospace;
-    font-size: 12px;
+    font-size: 11.5px;
+}
+QLineEdit:focus {
+    border-color: #5A606E;
 }
 QPushButton {
-    background-color: #1C1E22;
-    border: 1px solid #2A2D35;
+    background-color: #1A1C21;
+    border: 1px solid #262932;
     border-radius: 10px;
     padding: 7px 12px;
-    color: #D8DCE3;
+    color: #C8CDD6;
     font-weight: 600;
+    font-size: 12px;
 }
 QPushButton:hover {
-    border-color: #6B7280;
-    color: #FFFFFF;
+    background-color: #20232A;
+    border-color: #4A4F5C;
+    color: #F3F4F6;
 }
 QPushButton#PrimaryOrange {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #F3F4F6, stop:0.5 #C8CCD4, stop:1 #ECEEF2);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #F3F4F8, stop:0.45 #C4C9D2, stop:0.58 #E6E9EF, stop:1 #A8AEB9);
     border: 1px solid #E5E7EB;
-    color: #0A0B0D;
+    color: #0B0C0E;
     font-weight: 700;
 }
 QPushButton#PrimaryOrange:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #FFFFFF, stop:1 #D9DCE3);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #FFFFFF, stop:0.5 #D8DCE4, stop:1 #C2C7D0);
 }
 QPushButton#Chip {
-    background-color: #1A1C21;
-    border: 1px solid #282B33;
+    background-color: #181A1F;
+    border: 1px solid #242730;
     border-radius: 9px;
     padding: 6px 10px;
-    font-size: 12px;
-    color: #9CA3AF;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #8E94A0;
 }
 QPushButton#Chip:hover {
-    border-color: #4B505C;
+    background-color: #1F2229;
+    border-color: #464B58;
     color: #F3F4F6;
 }
 QPushButton#Chip[selectedOrange="true"], QPushButton#Chip[selectedBlue="true"] {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #F4F5F7, stop:0.55 #CDD1D9, stop:1 #ECEEF2);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #F4F5F8, stop:0.45 #C5CAD4, stop:0.58 #E8EBF1, stop:1 #A9AFB9);
+    border: 1px solid #ECEEF2;
+    color: #0A0B0D;
+    font-weight: 700;
+}
+QPushButton#ModeTile {
+    background-color: #181A1F;
+    border: 1px solid #242730;
+    border-radius: 12px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #B4B9C4;
+    text-align: left;
+}
+QPushButton#ModeTile:hover {
+    background-color: #1F2229;
+    border-color: #484D5A;
+    color: #F3F4F6;
+}
+QPushButton#ModeTile[selectedOrange="true"], QPushButton#ModeTile[selectedBlue="true"] {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #F5F6F9, stop:0.42 #C2C7D1, stop:0.58 #EAECEF, stop:1 #A4AAB5);
     border: 1px solid #F3F4F6;
     color: #0A0B0D;
     font-weight: 700;
 }
 QProgressBar {
-    background-color: #1B1D22;
+    background-color: #1A1C21;
     border: none;
-    border-radius: 3px;
-    height: 5px;
+    border-radius: 2px;
+    height: 4px;
 }
 QProgressBar::chunk {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #9CA3AF, stop:1 #F3F4F6);
-    border-radius: 3px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8D93A0, stop:1 #F3F4F6);
+    border-radius: 2px;
 }
 QProgressBar#BlueBar::chunk {
     background-color: #34D399;
 }
 QSlider::groove:horizontal {
-    height: 4px;
-    background: #252830;
-    border-radius: 2px;
+    height: 3px;
+    background: #23262E;
+    border-radius: 1.5px;
 }
 QSlider::sub-page:horizontal {
-    background: #D1D5DB;
-    border-radius: 2px;
+    background: #D8DCE4;
+    border-radius: 1.5px;
 }
 QSlider::handle:horizontal {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F9FAFB, stop:1 #B8BDC7);
-    border: 1px solid #FFFFFF;
-    width: 10px;
-    height: 18px;
-    margin: -7px 0;
-    border-radius: 5px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FFFFFF, stop:1 #B6BCC7);
+    border: 1px solid #E5E7EB;
+    width: 12px;
+    height: 12px;
+    margin: -5px 0;
+    border-radius: 6px;
 }
 QSlider#BlueSlider::sub-page:horizontal {
-    background: #D1D5DB;
+    background: #D8DCE4;
 }
 QSlider#BlueSlider::handle:horizontal {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F9FAFB, stop:1 #B8BDC7);
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FFFFFF, stop:1 #B6BCC7);
 }
 """
 
@@ -307,6 +390,7 @@ class CrusherDesktopWindow(QMainWindow):
             st = self.spatial_audio.set_enabled(True)
             self.spatial_backend_label = st.backend
         self._refresh_all_controls()
+        self._tick_ui()
 
         # Start system audio loopback immediately so the live spectrum works right away
         self.audio.start()
@@ -414,10 +498,22 @@ class CrusherDesktopWindow(QMainWindow):
         f.setObjectName("Card")
         return f
 
+    def _hairline(self) -> QFrame:
+        line = QFrame()
+        line.setObjectName("Hairline")
+        return line
+
+    def _icon_badge(self, glyph: str) -> QLabel:
+        lbl = QLabel(glyph)
+        lbl.setObjectName("IconBadge")
+        lbl.setFixedSize(32, 32)
+        lbl.setAlignment(Qt.AlignCenter)
+        return lbl
+
     def _build_header_card(self) -> QFrame:
         card = self._card()
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(10)
 
         eyebrow = QLabel("CONNECTED HEADSET")
@@ -428,34 +524,65 @@ class CrusherDesktopWindow(QMainWindow):
         title.setObjectName("Title")
         lay.addWidget(title)
 
-        self.status_label = QLabel("Getrennt • Bereit für SPP")
+        self.status_label = QLabel("firmware 5.1.0 • S6CAW")
         self.status_label.setObjectName("Muted")
         self.status_label.setWordWrap(True)
         lay.addWidget(self.status_label)
 
-        # Ring gauge + live readout row (EVO Companion inspired)
+        # Matte obsidian headphones hero illustration
+        self.headset_visual = HeadsetIllustrationWidget()
+        lay.addWidget(self.headset_visual)
+
+        # Ring gauge + 3-row telemetry (exact EVO Companion layout)
         gauge_row = QHBoxLayout()
-        gauge_row.setSpacing(12)
+        gauge_row.setSpacing(14)
         self.haptic_ring = HapticRingGauge()
         gauge_row.addWidget(self.haptic_ring)
 
-        meta_col = QVBoxLayout()
-        meta_col.setSpacing(4)
-        self.level_badge = QLabel("Level: 0 / 100")
-        self.level_badge.setObjectName("LevelBadge")
-        meta_col.addWidget(self.level_badge)
+        meta_grid = QGridLayout()
+        meta_grid.setContentsMargins(0, 6, 0, 6)
+        meta_grid.setVerticalSpacing(6)
+        meta_grid.setHorizontalSpacing(8)
+
+        k1 = QLabel("OUTPUT")
+        k1.setObjectName("MetaKey")
+        self.level_badge = QLabel("0 / 100")
+        self.level_badge.setObjectName("MetaVal")
+        self.level_badge.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        k2 = QLabel("MODE")
+        k2.setObjectName("MetaKey")
+        self.meta_mode_val = QLabel("Full-Auto")
+        self.meta_mode_val.setObjectName("MetaVal")
+        self.meta_mode_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        k3 = QLabel("STREAM")
+        k3.setObjectName("MetaKey")
+        self.meta_stream_val = QLabel("Live FFT")
+        self.meta_stream_val.setObjectName("MetaVal")
+        self.meta_stream_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+
+        meta_grid.addWidget(k1, 0, 0)
+        meta_grid.addWidget(self.level_badge, 0, 1)
+        meta_grid.addWidget(k2, 1, 0)
+        meta_grid.addWidget(self.meta_mode_val, 1, 1)
+        meta_grid.addWidget(k3, 2, 0)
+        meta_grid.addWidget(self.meta_stream_val, 2, 1)
+        gauge_row.addLayout(meta_grid, 1)
+        lay.addLayout(gauge_row)
+
         self.level_bar = QProgressBar()
         self.level_bar.setRange(0, 100)
         self.level_bar.setValue(0)
         self.level_bar.setTextVisible(False)
-        meta_col.addWidget(self.level_bar)
-        meta_col.addStretch(1)
-        gauge_row.addLayout(meta_col, 1)
-        lay.addLayout(gauge_row)
+        lay.addWidget(self.level_bar)
+
+        lay.addWidget(self._hairline())
 
         mac_row = QHBoxLayout()
+        mac_row.setSpacing(6)
         self.mac_input = QLineEdit(self.storage.load_last_mac())
-        self.mac_input.setPlaceholderText("MAC (leer = Auto-Suche 30:E1:AA…)")
+        self.mac_input.setPlaceholderText("MAC (Auto 30:E1:AA…)")
         mac_row.addWidget(self.mac_input, 1)
 
         self.scan_btn = QPushButton("Suchen")
@@ -464,6 +591,7 @@ class CrusherDesktopWindow(QMainWindow):
         lay.addLayout(mac_row)
 
         btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
         self.connect_btn = QPushButton("Verbinden")
         self.connect_btn.setObjectName("PrimaryOrange")
         self.connect_btn.clicked.connect(self._on_connect_toggle)
@@ -475,7 +603,7 @@ class CrusherDesktopWindow(QMainWindow):
         lay.addLayout(btn_row)
 
         self.audio_err_label = QLabel("")
-        self.audio_err_label.setStyleSheet("color: #D4A359; background: transparent;")
+        self.audio_err_label.setStyleSheet("color: #BFA16A; background: transparent; font-size: 11px;")
         self.audio_err_label.setWordWrap(True)
         self.audio_err_label.hide()
         lay.addWidget(self.audio_err_label)
@@ -516,22 +644,22 @@ class CrusherDesktopWindow(QMainWindow):
         )
         lay.addWidget(self.canvas)
 
-        # 2x5 readout grid for 10 bands
+        # 2x5 readout grid for 10 bands (sleek matte obsidian cells)
         grid = QGridLayout()
         grid.setSpacing(5)
         self.band_value_labels: List[QLabel] = []
         for idx, hz in enumerate(DEFAULT_CONTROL_FREQUENCIES_HZ):
             cell = QFrame()
-            cell.setStyleSheet("background-color: #151A23; border-radius: 8px;")
+            cell.setStyleSheet("background-color: #0E0F12; border: 1px solid #1C1E24; border-radius: 8px;")
             cl = QVBoxLayout(cell)
             cl.setContentsMargins(4, 4, 4, 4)
             cl.setSpacing(1)
             f_lbl = QLabel(f"{int(hz)}Hz")
             f_lbl.setAlignment(Qt.AlignCenter)
-            f_lbl.setStyleSheet("color: #98A4B5; font-size: 11px; font-family: Consolas; background: transparent;")
+            f_lbl.setStyleSheet("color: #6B707D; font-size: 10px; font-family: Consolas; background: transparent;")
             v_lbl = QLabel("65%")
             v_lbl.setAlignment(Qt.AlignCenter)
-            v_lbl.setStyleSheet("color: #F5F7FA; font-size: 12px; font-weight: bold; font-family: Consolas; background: transparent;")
+            v_lbl.setStyleSheet("color: #E5E7EB; font-size: 11.5px; font-weight: 600; font-family: Consolas; background: transparent;")
             cl.addWidget(f_lbl)
             cl.addWidget(v_lbl)
             self.band_value_labels.append(v_lbl)
@@ -584,8 +712,9 @@ class CrusherDesktopWindow(QMainWindow):
         hdr.addWidget(self.recal_btn)
         lay.addLayout(hdr)
 
-        # 3-Way Mode selector
+        # 3-Way Mode selector (large brushed-silver ModeTiles)
         mode_row = QHBoxLayout()
+        mode_row.setSpacing(8)
         self.mode_buttons: Dict[BassControlMode, QPushButton] = {}
         for mode, label in (
             (BassControlMode.FULL_AUTO, "Full-Auto"),
@@ -593,7 +722,7 @@ class CrusherDesktopWindow(QMainWindow):
             (BassControlMode.MANUAL, "Manuell"),
         ):
             btn = QPushButton(label)
-            btn.setObjectName("Chip")
+            btn.setObjectName("ModeTile")
             btn.clicked.connect(lambda _=False, m=mode: self._select_mode(m))
             mode_row.addWidget(btn, 1)
             self.mode_buttons[mode] = btn
@@ -637,7 +766,7 @@ class CrusherDesktopWindow(QMainWindow):
         thr_hdr = QHBoxLayout()
         self.thr_title_lbl = QLabel("Auto-Sensitivität")
         self.thr_val_lbl = QLabel("45%")
-        self.thr_val_lbl.setStyleSheet("font-family: Consolas; color: #FF7A00; font-weight: bold; background: transparent;")
+        self.thr_val_lbl.setStyleSheet("font-family: Consolas; color: #E5E7EB; font-weight: 600; background: transparent;")
         thr_hdr.addWidget(self.thr_title_lbl, 1)
         thr_hdr.addWidget(self.thr_val_lbl)
         lay.addLayout(thr_hdr)
@@ -646,11 +775,11 @@ class CrusherDesktopWindow(QMainWindow):
         self.thr_slider.valueChanged.connect(self._on_thr_slider_changed)
         lay.addWidget(self.thr_slider)
 
-        # Full-Auto live ATK/REL status bar
+        # Full-Auto live ATK/REL status bar (matte obsidian pill)
         self.full_auto_env_lbl = QLabel("ATK 22 ms • REL 180 ms")
         self.full_auto_env_lbl.setStyleSheet(
-            "background-color: #151A23; border-radius: 8px; padding: 7px 10px; "
-            "font-family: Consolas; color: #2997FF;"
+            "background-color: #0E0F12; border: 1px solid #1E2026; border-radius: 9px; padding: 7px 11px; "
+            "font-family: Consolas; font-size: 11.5px; color: #C8CDD6;"
         )
         lay.addWidget(self.full_auto_env_lbl)
 
@@ -664,7 +793,7 @@ class CrusherDesktopWindow(QMainWindow):
         self.atk_title_lbl = QLabel("Attack (Ansprechzeit)")
         atk_hdr.addWidget(self.atk_title_lbl, 1)
         self.atk_val_lbl = QLabel("25 ms")
-        self.atk_val_lbl.setStyleSheet("font-family: Consolas; color: #2997FF; font-weight: bold; background: transparent;")
+        self.atk_val_lbl.setStyleSheet("font-family: Consolas; color: #E5E7EB; font-weight: 600; background: transparent;")
         atk_hdr.addWidget(self.atk_val_lbl)
         env_lay.addLayout(atk_hdr)
 
@@ -678,7 +807,7 @@ class CrusherDesktopWindow(QMainWindow):
         self.rel_title_lbl = QLabel("Release (Ausklingzeit)")
         rel_hdr.addWidget(self.rel_title_lbl, 1)
         self.rel_val_lbl = QLabel("180 ms")
-        self.rel_val_lbl.setStyleSheet("font-family: Consolas; color: #FF7A00; font-weight: bold; background: transparent;")
+        self.rel_val_lbl.setStyleSheet("font-family: Consolas; color: #E5E7EB; font-weight: 600; background: transparent;")
         rel_hdr.addWidget(self.rel_val_lbl)
         env_lay.addLayout(rel_hdr)
 
@@ -697,11 +826,10 @@ class CrusherDesktopWindow(QMainWindow):
         w_lay.setSpacing(6)
         w_hdr = QHBoxLayout()
         self.wheel_title_lbl = QLabel("Crusher Bass-Regler (In Development)")
-        self.wheel_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        self.wheel_title_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #D1D5DB; background: transparent;")
         w_hdr.addWidget(self.wheel_title_lbl, 1)
-        self.wheel_toggle_btn = QPushButton("Aktivieren")
-        self.wheel_toggle_btn.setObjectName("Chip")
-        self.wheel_toggle_btn.clicked.connect(self._on_wheel_toggle)
+        self.wheel_toggle_btn = ToggleSwitch(self.config.wheel_control_enabled)
+        self.wheel_toggle_btn.toggled.connect(lambda _c: self._on_wheel_toggle())
         w_hdr.addWidget(self.wheel_toggle_btn)
         w_lay.addLayout(w_hdr)
 
@@ -728,116 +856,127 @@ class CrusherDesktopWindow(QMainWindow):
     def _build_extras_card(self) -> QFrame:
         card = self._card()
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(10)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
 
         self.extras_title_lbl = QLabel("EXTRAS")
         self.extras_title_lbl.setObjectName("SectionTitle")
         lay.addWidget(self.extras_title_lbl)
 
-        # 1. DSP Bass Boost
-        dsp_box = QFrame()
-        dsp_box.setObjectName("InnerBox")
-        dsp_row = QHBoxLayout(dsp_box)
-        dsp_row.setContentsMargins(12, 10, 12, 10)
-        dsp_row.setSpacing(10)
+        # 1. DSP Bass Boost (EVO Companion icon-badge + ToggleSwitch row)
+        dsp_row = QHBoxLayout()
+        dsp_row.setSpacing(12)
+        dsp_row.addWidget(self._icon_badge("~"), 0, Qt.AlignTop)
         dsp_text = QVBoxLayout()
         dsp_text.setSpacing(2)
         self.dsp_boost_title_lbl = QLabel("DSP Bass Boost")
-        self.dsp_boost_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        self.dsp_boost_title_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px; color: #F3F4F6; background: transparent;")
         self.dsp_boost_desc_lbl = QLabel("Digital lift in the headset chip, separate from the Sensory Bass slider.")
         self.dsp_boost_desc_lbl.setObjectName("Muted")
         self.dsp_boost_desc_lbl.setWordWrap(True)
         dsp_text.addWidget(self.dsp_boost_title_lbl)
         dsp_text.addWidget(self.dsp_boost_desc_lbl)
         dsp_row.addLayout(dsp_text, 1)
-        self.dsp_boost_btn = QPushButton("Off")
-        self.dsp_boost_btn.setObjectName("Chip")
-        self.dsp_boost_btn.setFixedWidth(64)
-        self.dsp_boost_btn.clicked.connect(self._on_dsp_bass_boost_toggle)
-        dsp_row.addWidget(self.dsp_boost_btn)
-        lay.addWidget(dsp_box)
+        self.dsp_boost_btn = ToggleSwitch(self.config.dsp_bass_boost)
+        self.dsp_boost_btn.toggled.connect(lambda _c: self._on_dsp_bass_boost_toggle())
+        dsp_row.addWidget(self.dsp_boost_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(dsp_row)
+
+        lay.addWidget(self._hairline())
 
         # 2. 3D Sound
-        s3d_box = QFrame()
-        s3d_box.setObjectName("InnerBox")
-        s3d_row = QHBoxLayout(s3d_box)
-        s3d_row.setContentsMargins(12, 10, 12, 10)
-        s3d_row.setSpacing(10)
+        s3d_row = QHBoxLayout()
+        s3d_row.setSpacing(12)
+        s3d_row.addWidget(self._icon_badge("3D"), 0, Qt.AlignTop)
         s3d_text = QVBoxLayout()
         s3d_text.setSpacing(2)
         self.spatial_3d_title_lbl = QLabel("3D Sound")
-        self.spatial_3d_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        self.spatial_3d_title_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px; color: #F3F4F6; background: transparent;")
         self.spatial_3d_desc_lbl = QLabel("Wider stereo image, more out-of-head.")
         self.spatial_3d_desc_lbl.setObjectName("Muted")
         self.spatial_3d_desc_lbl.setWordWrap(True)
         s3d_text.addWidget(self.spatial_3d_title_lbl)
         s3d_text.addWidget(self.spatial_3d_desc_lbl)
         s3d_row.addLayout(s3d_text, 1)
-        self.spatial_3d_btn = QPushButton("Off")
-        self.spatial_3d_btn.setObjectName("Chip")
-        self.spatial_3d_btn.setFixedWidth(64)
-        self.spatial_3d_btn.clicked.connect(self._on_spatial_3d_toggle)
-        s3d_row.addWidget(self.spatial_3d_btn)
-        lay.addWidget(s3d_box)
+        self.spatial_3d_btn = ToggleSwitch(self.config.spatial_3d_enabled)
+        self.spatial_3d_btn.toggled.connect(lambda _c: self._on_spatial_3d_toggle())
+        s3d_row.addWidget(self.spatial_3d_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(s3d_row)
 
         return card
 
     def _build_app_card(self) -> QFrame:
         card = self._card()
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(10)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
 
         self.app_card_title_lbl = QLabel("APP")
         self.app_card_title_lbl.setObjectName("SectionTitle")
         lay.addWidget(self.app_card_title_lbl)
 
         # 1. Start at Launch
-        launch_box = QFrame()
-        launch_box.setObjectName("InnerBox")
-        l_row = QHBoxLayout(launch_box)
-        l_row.setContentsMargins(12, 10, 12, 10)
+        l_row = QHBoxLayout()
         l_row.setSpacing(10)
         l_text = QVBoxLayout()
         l_text.setSpacing(2)
         self.start_launch_title_lbl = QLabel("Start at Launch")
-        self.start_launch_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        self.start_launch_title_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px; color: #F3F4F6; background: transparent;")
         self.start_launch_desc_lbl = QLabel("Launches automatically when you sign in.")
         self.start_launch_desc_lbl.setObjectName("Muted")
         self.start_launch_desc_lbl.setWordWrap(True)
         l_text.addWidget(self.start_launch_title_lbl)
         l_text.addWidget(self.start_launch_desc_lbl)
         l_row.addLayout(l_text, 1)
-        self.start_launch_btn = QPushButton("Off")
-        self.start_launch_btn.setObjectName("Chip")
-        self.start_launch_btn.setFixedWidth(64)
-        self.start_launch_btn.clicked.connect(self._on_start_at_launch_toggle)
-        l_row.addWidget(self.start_launch_btn)
-        lay.addWidget(launch_box)
+        self.start_launch_btn = ToggleSwitch(self.config.start_at_launch)
+        self.start_launch_btn.toggled.connect(lambda _c: self._on_start_at_launch_toggle())
+        l_row.addWidget(self.start_launch_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(l_row)
 
         # 2. Open minimized
-        min_box = QFrame()
-        min_box.setObjectName("InnerBox")
-        m_row = QHBoxLayout(min_box)
-        m_row.setContentsMargins(12, 10, 12, 10)
+        m_row = QHBoxLayout()
         m_row.setSpacing(10)
         m_text = QVBoxLayout()
         m_text.setSpacing(2)
         self.start_min_title_lbl = QLabel("Open minimized")
-        self.start_min_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        self.start_min_title_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px; color: #F3F4F6; background: transparent;")
         self.start_min_desc_lbl = QLabel("Skip this window at launch — lives quietly in the tray.")
         self.start_min_desc_lbl.setObjectName("Muted")
         self.start_min_desc_lbl.setWordWrap(True)
         m_text.addWidget(self.start_min_title_lbl)
         m_text.addWidget(self.start_min_desc_lbl)
         m_row.addLayout(m_text, 1)
-        self.start_min_btn = QPushButton("Off")
-        self.start_min_btn.setObjectName("Chip")
-        self.start_min_btn.setFixedWidth(64)
-        self.start_min_btn.clicked.connect(self._on_start_minimized_toggle)
-        m_row.addWidget(self.start_min_btn)
-        lay.addWidget(min_box)
+        self.start_min_btn = ToggleSwitch(self.config.start_minimized)
+        self.start_min_btn.toggled.connect(lambda _c: self._on_start_minimized_toggle())
+        m_row.addWidget(self.start_min_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(m_row)
+
+        lay.addWidget(self._hairline())
+
+        # Hardware metadata footer (matching EVO Companion bottom-right card)
+        meta_grid = QGridLayout()
+        meta_grid.setContentsMargins(0, 2, 0, 0)
+        meta_grid.setVerticalSpacing(4)
+        for row_i, (k_txt, v_txt) in enumerate((
+            ("MODEL", "S6CAW"),
+            ("CHIP", "AB1568 • FW 5.1.0"),
+        )):
+            kl = QLabel(k_txt)
+            kl.setObjectName("MetaKey")
+            vl = QLabel(v_txt)
+            vl.setObjectName("MetaVal")
+            vl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            meta_grid.addWidget(kl, row_i, 0)
+            meta_grid.addWidget(vl, row_i, 1)
+
+        addr_k = QLabel("ADDRESS")
+        addr_k.setObjectName("MetaKey")
+        self.meta_addr_val = QLabel(self.storage.load_last_mac() or "30:E1:AA:…")
+        self.meta_addr_val.setObjectName("MetaVal")
+        self.meta_addr_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        meta_grid.addWidget(addr_k, 2, 0)
+        meta_grid.addWidget(self.meta_addr_val, 2, 1)
+        lay.addLayout(meta_grid)
 
         return card
 
@@ -919,7 +1058,7 @@ class CrusherDesktopWindow(QMainWindow):
         al_hdr = QHBoxLayout()
         self.anc_level_lbl = QLabel("ANC-Stärke")
         self.anc_level_val = QLabel("100%")
-        self.anc_level_val.setStyleSheet("font-family: Consolas; color: #2997FF; font-weight: bold; background: transparent;")
+        self.anc_level_val.setStyleSheet("font-family: Consolas; color: #E5E7EB; font-weight: 600; background: transparent;")
         al_hdr.addWidget(self.anc_level_lbl, 1)
         al_hdr.addWidget(self.anc_level_val)
         al_lay.addLayout(al_hdr)
@@ -952,11 +1091,10 @@ class CrusherDesktopWindow(QMainWindow):
         mp_row = QHBoxLayout(mp_box)
         mp_row.setContentsMargins(12, 8, 12, 8)
         self.multipoint_lbl = QLabel("Multipoint-Verbindung (2 Geräte)")
-        self.multipoint_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        self.multipoint_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #E5E7EB; background: transparent;")
         mp_row.addWidget(self.multipoint_lbl, 1)
-        self.multipoint_btn = QPushButton("Aktivieren")
-        self.multipoint_btn.setObjectName("Chip")
-        self.multipoint_btn.clicked.connect(self._on_multipoint_toggle)
+        self.multipoint_btn = ToggleSwitch(self.multipoint_enabled)
+        self.multipoint_btn.toggled.connect(lambda _c: self._on_multipoint_toggle())
         mp_row.addWidget(self.multipoint_btn)
         body.addWidget(mp_box)
 
@@ -986,10 +1124,10 @@ class CrusherDesktopWindow(QMainWindow):
             lbl.setObjectName("Muted")
             cb = QComboBox()
             cb.setStyleSheet(
-                "QComboBox { background-color: #151A23; color: #F5F7FA; border: 1px solid #232A36; "
-                "border-radius: 6px; padding: 3px 8px; font-size: 12px; } "
-                "QComboBox QAbstractItemView { background-color: #10141C; color: #F5F7FA; "
-                "selection-background-color: #1E3A5F; }"
+                "QComboBox { background-color: #0E0F12; color: #E5E7EB; border: 1px solid #242730; "
+                "border-radius: 6px; padding: 3px 8px; font-size: 11.5px; } "
+                "QComboBox QAbstractItemView { background-color: #131417; color: #F3F4F6; "
+                "selection-background-color: #2A2D35; }"
             )
             for act_id, act_label in HEADSET_BUTTON_ACTIONS:
                 cb.addItem(act_label, act_id)
@@ -1009,27 +1147,30 @@ class CrusherDesktopWindow(QMainWindow):
     def _build_voice_card(self) -> QFrame:
         card = self._card()
         lay = QVBoxLayout(card)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
 
         hdr = QHBoxLayout()
+        hdr.setSpacing(10)
+        hdr.addWidget(self._icon_badge("♪"), 0, Qt.AlignTop)
         left = QVBoxLayout()
-        self.voice_title_lbl = QLabel("Sprachsteuerung (Ch. 11 Opus)")
-        self.voice_title_lbl.setObjectName("SectionTitle")
+        left.setSpacing(2)
+        self.voice_title_lbl = QLabel("Voice Control")
+        self.voice_title_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px; color: #F3F4F6; background: transparent;")
         self.voice_status_lbl = QLabel(
             "Deaktiviert (100 % offline über Ch. 11)"
             if self.vosk_manager.is_ready()
             else "Offline-Sprachmodell (~45 MB) einmalig laden"
         )
         self.voice_status_lbl.setObjectName("Muted")
+        self.voice_status_lbl.setWordWrap(True)
         left.addWidget(self.voice_title_lbl)
         left.addWidget(self.voice_status_lbl)
         hdr.addLayout(left, 1)
 
-        self.voice_toggle_btn = QPushButton("Aktivieren")
-        self.voice_toggle_btn.setObjectName("Chip")
-        self.voice_toggle_btn.clicked.connect(self._on_voice_toggle)
-        hdr.addWidget(self.voice_toggle_btn)
+        self.voice_toggle_btn = ToggleSwitch(False)
+        self.voice_toggle_btn.toggled.connect(lambda _c: self._on_voice_toggle())
+        hdr.addWidget(self.voice_toggle_btn, 0, Qt.AlignVCenter)
         lay.addLayout(hdr)
 
         self.voice_dl_bar = QProgressBar()
@@ -1039,22 +1180,27 @@ class CrusherDesktopWindow(QMainWindow):
         self.voice_dl_bar.hide()
         lay.addWidget(self.voice_dl_bar)
 
-        # Command list
-        cmd_box = QFrame()
-        cmd_box.setObjectName("InnerBox")
-        cl = QVBoxLayout(cmd_box)
+        # Collapsible Command list (keeps right column calm like EVO Companion)
+        self.voice_cmds_toggle = QPushButton("Show")
+        self.voice_cmds_toggle.setObjectName("Chip")
+        self.voice_cmds_toggle.clicked.connect(self._toggle_voice_cmds)
+        lay.addWidget(self.voice_cmds_toggle)
+
+        self.voice_cmd_box = QFrame()
+        self.voice_cmd_box.setObjectName("InnerBox")
+        cl = QVBoxLayout(self.voice_cmd_box)
         cl.setContentsMargins(12, 10, 12, 10)
         cl.setSpacing(4)
         self.voice_h1_lbl = QLabel("Direkt (ohne Wakeword)")
-        self.voice_h1_lbl.setStyleSheet("color: #2997FF; font-weight: bold; font-size: 12px; background: transparent;")
+        self.voice_h1_lbl.setStyleSheet("color: #E5E7EB; font-weight: 600; font-size: 11.5px; background: transparent;")
         cl.addWidget(self.voice_h1_lbl)
-        self.voice_d1_lbl = QLabel("„Pause“ / „Stopp“ • „Weiter“ (setzt pausierte Musik fort) • „Zurück“ • „Lauter“ / „Leiser“")
+        self.voice_d1_lbl = QLabel("„Pause“ / „Stopp“ • „Weiter“ • „Zurück“ • „Lauter“ / „Leiser“")
         self.voice_d1_lbl.setWordWrap(True)
         self.voice_d1_lbl.setObjectName("Muted")
         cl.addWidget(self.voice_d1_lbl)
 
         self.voice_h2_lbl = QLabel("Nach „Computer“ + Ding (5 s Fenster)")
-        self.voice_h2_lbl.setStyleSheet("color: #FF7A00; font-weight: bold; font-size: 12px; margin-top: 4px; background: transparent;")
+        self.voice_h2_lbl.setStyleSheet("color: #C8CDD6; font-weight: 600; font-size: 11.5px; margin-top: 4px; background: transparent;")
         cl.addWidget(self.voice_h2_lbl)
         self.voice_d2_lbl = QLabel(
             "„Bass aus“ / „Bass an“ • „Auto EQ“ • „Full-Auto“ • „Only Subbass“ • „Tiefbass“ • "
@@ -1063,9 +1209,16 @@ class CrusherDesktopWindow(QMainWindow):
         self.voice_d2_lbl.setWordWrap(True)
         self.voice_d2_lbl.setObjectName("Muted")
         cl.addWidget(self.voice_d2_lbl)
-        lay.addWidget(cmd_box)
+        self.voice_cmd_box.hide()
+        lay.addWidget(self.voice_cmd_box)
 
         return card
+
+    def _toggle_voice_cmds(self) -> None:
+        s = get_strings(self.config.language)
+        vis = not self.voice_cmd_box.isVisible()
+        self.voice_cmd_box.setVisible(vis)
+        self.voice_cmds_toggle.setText(s["btn_hide"] if vis else s["btn_show"])
 
     def _build_presets_card(self) -> QFrame:
         card = self._card()
@@ -1129,9 +1282,7 @@ class CrusherDesktopWindow(QMainWindow):
         self.atk_title_lbl.setText(s["attack_label"])
         self.rel_title_lbl.setText(s["release_label"])
         self.wheel_title_lbl.setText(s["wheel_title"])
-        self.wheel_toggle_btn.setText(
-            s["voice_disable"] if self.config.wheel_control_enabled else s["voice_enable"]
-        )
+        self.wheel_toggle_btn.setChecked(self.config.wheel_control_enabled)
         self.wheel_buttons[CrusherWheelAction.CYCLE_AUTO_PROFILES].setText(s["wheel_modes"])
         self.wheel_buttons[CrusherWheelAction.VOLUME].setText(s["wheel_volume"])
         self.wheel_buttons[CrusherWheelAction.AUTO_SENSITIVITY].setText(s["wheel_sens"])
@@ -1141,13 +1292,15 @@ class CrusherDesktopWindow(QMainWindow):
             else s["wheel_auto_hint"]
         )
         self.voice_title_lbl.setText(s["voice_title"])
+        self.voice_toggle_btn.setChecked(self.voice_enabled)
+        self.voice_cmds_toggle.setText(
+            s["btn_hide"] if self.voice_cmd_box.isVisible() else s["btn_show"]
+        )
         if not self.voice_enabled:
             self.voice_status_lbl.setText(
                 s["voice_disabled"] if self.vosk_manager.is_ready() else s["voice_missing"]
             )
-            self.voice_toggle_btn.setText(s["voice_enable"])
         else:
-            self.voice_toggle_btn.setText(s["voice_disable"])
             if not self.bt.is_connected:
                 self.voice_status_lbl.setText(s["voice_waiting_bt"])
         self.voice_h1_lbl.setText(s["voice_cat_direct"])
@@ -1164,9 +1317,7 @@ class CrusherDesktopWindow(QMainWindow):
         )
         self.device_eq_lbl.setText(s["device_eq"])
         self.multipoint_lbl.setText(s["multipoint_label"])
-        self.multipoint_btn.setText(
-            s["voice_disable"] if self.multipoint_enabled else s["voice_enable"]
-        )
+        self.multipoint_btn.setChecked(self.multipoint_enabled)
         self.button_map_lbl.setText(s["button_mapping"])
         self.button_map_toggle_btn.setText(
             s["btn_hide"] if self.button_map_container.isVisible() else s["btn_show"]
@@ -1228,6 +1379,7 @@ class CrusherDesktopWindow(QMainWindow):
         self._canvas_edit_target = "threshold" if target == "threshold" else "boost"
         self.canvas.set_edit_target(self._canvas_edit_target)
         self._refresh_all_controls()
+        self._tick_ui()
 
     def _on_curve_point_dragged(self, idx: int, boost: float) -> None:
         if self.config.is_full_auto_active and self.latest_frame is not None:
@@ -1383,6 +1535,7 @@ class CrusherDesktopWindow(QMainWindow):
         self.engine.update_config(self.config)
         self.storage.save_active_config(self.config, self.active_preset_id)
         self._refresh_all_controls()
+        self._tick_ui()
 
     # ------------------------------------------------------------------ Voice Control
     def _on_voice_toggle(self) -> None:
@@ -1411,7 +1564,7 @@ class CrusherDesktopWindow(QMainWindow):
     def _start_voice_pipeline(self) -> None:
         s = get_strings(self.config.language)
         self.voice_enabled = True
-        self.voice_toggle_btn.setText(s["voice_disable"])
+        self.voice_toggle_btn.setChecked(True)
         if not self.bt.is_connected:
             self.voice_status_lbl.setText(s["voice_waiting_bt"])
             return
@@ -1452,7 +1605,7 @@ class CrusherDesktopWindow(QMainWindow):
     def _stop_voice_pipeline(self) -> None:
         s = get_strings(self.config.language)
         self.voice_enabled = False
-        self.voice_toggle_btn.setText(s["voice_enable"])
+        self.voice_toggle_btn.setChecked(False)
         self.bt.stop_voice_stream()
         if self.voice_engine:
             self.voice_engine.release()
@@ -1535,6 +1688,8 @@ class CrusherDesktopWindow(QMainWindow):
         if status == "connected":
             mac = self.bt._connected_mac or detail
             self.status_label.setText(f"{s['status_connected']} • {mac}")
+            self.meta_addr_val.setText(mac)
+            self.headset_visual.set_connected(True)
             self.connect_btn.setText(s["btn_disconnect"])
             self.top_status_pill.setText("● CONNECTED")
             self.top_status_pill.setProperty("connected", True)
@@ -1559,6 +1714,7 @@ class CrusherDesktopWindow(QMainWindow):
             self.top_status_pill.style().unpolish(self.top_status_pill)
             self.top_status_pill.style().polish(self.top_status_pill)
             self.haptic_ring.set_level(0, connected=False)
+            self.headset_visual.set_connected(False)
             self.headset_body.hide()
             self.headset_hint_lbl.show()
         elif status == "error":
@@ -1661,15 +1817,10 @@ class CrusherDesktopWindow(QMainWindow):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
-        self.multipoint_btn.setText(
-            s["voice_disable"] if self.multipoint_enabled else s["voice_enable"]
-        )
-        self.multipoint_btn.setProperty("selectedBlue", self.multipoint_enabled)
-        self.multipoint_btn.style().unpolish(self.multipoint_btn)
-        self.multipoint_btn.style().polish(self.multipoint_btn)
+        self.multipoint_btn.setChecked(self.multipoint_enabled)
 
     def _on_level_sent(self, level: int) -> None:
-        self.level_badge.setText(f"Level: {level} / 100")
+        self.level_badge.setText(f"{level} / 100")
         self.level_bar.setValue(level)
         self.haptic_ring.set_level(level, connected=self.bt.is_connected)
 
@@ -1849,10 +2000,7 @@ class CrusherDesktopWindow(QMainWindow):
 
         is_manual = self.config.control_mode == BassControlMode.MANUAL
         wheel_on = self.config.wheel_control_enabled
-        self.wheel_toggle_btn.setText(s["voice_disable"] if wheel_on else s["voice_enable"])
-        self.wheel_toggle_btn.setProperty("selectedOrange", wheel_on)
-        self.wheel_toggle_btn.style().unpolish(self.wheel_toggle_btn)
-        self.wheel_toggle_btn.style().polish(self.wheel_toggle_btn)
+        self.wheel_toggle_btn.setChecked(wheel_on)
         self.wheel_hint_lbl.setVisible(wheel_on)
         self.wheel_btn_container.setVisible(wheel_on and not is_manual)
         self.wheel_hint_lbl.setText(
@@ -1864,27 +2012,21 @@ class CrusherDesktopWindow(QMainWindow):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
-        # Extras toggles (DSP Bass Boost & 3D Sound)
-        self.dsp_boost_btn.setText(s["state_on"] if self.config.dsp_bass_boost else s["state_off"])
-        self.dsp_boost_btn.setProperty("selectedOrange", self.config.dsp_bass_boost)
-        self.dsp_boost_btn.style().unpolish(self.dsp_boost_btn)
-        self.dsp_boost_btn.style().polish(self.dsp_boost_btn)
+        # Update left-column mode readout
+        if self.config.control_mode == BassControlMode.FULL_AUTO:
+            self.meta_mode_val.setText(self.config.auto_profile.value)
+        elif self.config.control_mode == BassControlMode.AUTO_THRESHOLD:
+            self.meta_mode_val.setText(f"THR • {self.config.threshold_mode.value}")
+        else:
+            self.meta_mode_val.setText("Manual")
 
-        self.spatial_3d_btn.setText(s["state_on"] if self.config.spatial_3d_enabled else s["state_off"])
-        self.spatial_3d_btn.setProperty("selectedBlue", self.config.spatial_3d_enabled)
-        self.spatial_3d_btn.style().unpolish(self.spatial_3d_btn)
-        self.spatial_3d_btn.style().polish(self.spatial_3d_btn)
+        # Extras toggles (DSP Bass Boost & 3D Sound)
+        self.dsp_boost_btn.setChecked(self.config.dsp_bass_boost)
+        self.spatial_3d_btn.setChecked(self.config.spatial_3d_enabled)
 
         # App toggles (Start at Launch & Open Minimized)
-        self.start_launch_btn.setText(s["state_on"] if self.config.start_at_launch else s["state_off"])
-        self.start_launch_btn.setProperty("selectedBlue", self.config.start_at_launch)
-        self.start_launch_btn.style().unpolish(self.start_launch_btn)
-        self.start_launch_btn.style().polish(self.start_launch_btn)
-
-        self.start_min_btn.setText(s["state_on"] if self.config.start_minimized else s["state_off"])
-        self.start_min_btn.setProperty("selectedBlue", self.config.start_minimized)
-        self.start_min_btn.style().unpolish(self.start_min_btn)
-        self.start_min_btn.style().polish(self.start_min_btn)
+        self.start_launch_btn.setChecked(self.config.start_at_launch)
+        self.start_min_btn.setChecked(self.config.start_minimized)
 
         self._rebuild_preset_buttons()
 

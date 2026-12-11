@@ -64,6 +64,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -524,14 +528,59 @@ private fun HeaderCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Matte-obsidian Crusher ANC 2 headphones hero illustration + telemetry row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(CrusherColors.Background)
+                .border(1.dp, CrusherColors.Border, RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            HeadsetIllustration(
+                isConnected = connectionState is BluetoothConnectionState.Connected,
+                modifier = Modifier.size(width = 96.dp, height = 74.dp)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("MODEL", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = CrusherColors.TextMuted)
+                    Text("S6CAW", style = MaterialTheme.typography.labelSmall, color = CrusherColors.TextPrimary)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("CHIP", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = CrusherColors.TextMuted)
+                    Text("AB1568 • 5.1.0", style = MaterialTheme.typography.labelSmall, color = CrusherColors.TextPrimary)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("OUTPUT", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = CrusherColors.TextMuted)
+                    Text("$lastSentLevel / 100", style = MaterialTheme.typography.labelSmall, color = CrusherColors.TextPrimary)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         LinearProgressIndicator(
             progress = { animatedLevelFraction },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp)),
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp)),
             color = CrusherColors.AccentOrange,
             trackColor = CrusherColors.SurfaceElevated
         )
@@ -1018,6 +1067,82 @@ private fun TuningSliderRow(
 }
 
 @Composable
+private fun HeadsetIllustration(
+    isConnected: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f + 2.dp.toPx()
+        val archW = size.width * 0.72f
+        val archH = size.height * 0.84f
+
+        // Outer headband arch
+        drawArc(
+            brush = Brush.horizontalGradient(
+                listOf(Color(0xFF2B2E36), Color(0xFF464B57), Color(0xFF24272F))
+            ),
+            startAngle = 195f,
+            sweepAngle = 150f,
+            useCenter = false,
+            topLeft = Offset(cx - archW / 2f, cy - archH / 2f),
+            size = Size(archW, archH),
+            style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round)
+        )
+
+        // Metallic brushed yoke hinges
+        val hingeW = 4.5.dp.toPx()
+        val hingeH = 11.dp.toPx()
+        val hingeBrush = Brush.verticalGradient(
+            listOf(Color(0xFFD6DAE3), Color(0xFF8C92A0), Color(0xFF525763))
+        )
+        drawRoundRect(
+            brush = hingeBrush,
+            topLeft = Offset(cx - archW / 2f - hingeW / 2f, cy - 4.dp.toPx()),
+            size = Size(hingeW, hingeH),
+            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+        )
+        drawRoundRect(
+            brush = hingeBrush,
+            topLeft = Offset(cx + archW / 2f - hingeW / 2f, cy - 4.dp.toPx()),
+            size = Size(hingeW, hingeH),
+            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+        )
+
+        // Matte earcups
+        val cupW = 17.dp.toPx()
+        val cupH = 30.dp.toPx()
+        val cupOffsetX = archW * 0.40f
+        for (sign in listOf(-1f, 1f)) {
+            val cupX = cx + sign * cupOffsetX - cupW / 2f
+            val cupY = cy + 2.dp.toPx()
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    listOf(Color(0xFF383C45), Color(0xFF1F2127), Color(0xFF121317))
+                ),
+                topLeft = Offset(cupX, cupY),
+                size = Size(cupW, cupH),
+                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+            )
+            drawRoundRect(
+                color = Color(0xFF424753),
+                topLeft = Offset(cupX, cupY),
+                size = Size(cupW, cupH),
+                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                style = Stroke(width = 1.dp.toPx())
+            )
+            if (sign > 0f) {
+                drawCircle(
+                    color = if (isConnected) CrusherColors.ConnectedGreen else CrusherColors.TextMuted,
+                    radius = 1.8.dp.toPx(),
+                    center = Offset(cupX + cupW * 0.68f, cupY + cupH * 0.78f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ExtrasCard(
     dspBassBoost: Boolean,
     spatial3dEnabled: Boolean,
@@ -1031,29 +1156,34 @@ private fun ExtrasCard(
             .clip(RoundedCornerShape(18.dp))
             .background(CrusherColors.Surface)
             .border(1.dp, CrusherColors.Border, RoundedCornerShape(18.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             text = strings.extrasTitle,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 1.5.sp,
+            letterSpacing = 1.8.sp,
             color = CrusherColors.TextMuted
         )
 
-        // DSP Bass Boost
+        // DSP Bass Boost row (EVO Companion icon-badge + Switch)
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CrusherColors.SurfaceElevated)
-                .border(1.dp, CrusherColors.Border, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CrusherColors.SurfaceElevated)
+                    .border(1.dp, CrusherColors.Border, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("~", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = CrusherColors.TextPrimary)
+            }
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = strings.dspBassBoostTitle,
                     fontSize = 13.sp,
@@ -1079,18 +1209,30 @@ private fun ExtrasCard(
             )
         }
 
-        // 3D Sound
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(CrusherColors.SurfaceElevated)
-                .border(1.dp, CrusherColors.Border, RoundedCornerShape(12.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .height(1.dp)
+                .background(CrusherColors.Border)
+        )
+
+        // 3D Sound row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CrusherColors.SurfaceElevated)
+                    .border(1.dp, CrusherColors.Border, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("3D", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CrusherColors.TextPrimary)
+            }
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = strings.spatial3dTitle,
                     fontSize = 13.sp,
