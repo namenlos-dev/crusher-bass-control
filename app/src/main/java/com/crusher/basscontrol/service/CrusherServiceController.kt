@@ -5,8 +5,13 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.crusher.basscontrol.audio.EngineAnalysisFrame
 import com.crusher.basscontrol.audio.FrequencyBoostEngine
+import com.crusher.basscontrol.bluetooth.AncMode
 import com.crusher.basscontrol.bluetooth.BluetoothConnectionState
 import com.crusher.basscontrol.bluetooth.CrusherBluetoothManager
+import com.crusher.basscontrol.bluetooth.DeviceEqPreset
+import com.crusher.basscontrol.bluetooth.HeadsetButton
+import com.crusher.basscontrol.bluetooth.HeadsetButtonAction
+import com.crusher.basscontrol.bluetooth.HeadsetSettingsState
 import com.crusher.basscontrol.data.AutoBassProfile
 import com.crusher.basscontrol.data.BassControlMode
 import com.crusher.basscontrol.data.BassEngineConfig
@@ -35,6 +40,15 @@ class CrusherServiceController(context: Context) {
     val connectionState: StateFlow<BluetoothConnectionState> = bluetoothManager.connectionState
     val lastSentLevel: StateFlow<Int> = bluetoothManager.lastSentLevel
     val lastDeviceResponse: StateFlow<String?> = bluetoothManager.lastDeviceResponse
+    val headsetSettings: StateFlow<HeadsetSettingsState> = bluetoothManager.headsetSettings
+
+    fun setAncMode(mode: AncMode) = bluetoothManager.setAncMode(mode)
+    fun setAncLevel(mode: AncMode, percent: Int) = bluetoothManager.setAncLevel(mode, percent)
+    fun setDeviceEqPreset(preset: DeviceEqPreset) = bluetoothManager.setDeviceEqPreset(preset)
+    fun setMultipointEnabled(enabled: Boolean) = bluetoothManager.setMultipointEnabled(enabled)
+    fun queryButtonMappings() = bluetoothManager.queryButtonMappings()
+    fun setButtonMapping(button: HeadsetButton, action: HeadsetButtonAction) =
+        bluetoothManager.setButtonMapping(button, action)
 
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()

@@ -27,7 +27,13 @@ from PySide6.QtWidgets import (
 )
 
 from audio_capture import SystemAudioCapture
-from bluetooth_manager import CrusherBluetoothManager, discover_paired_crusher_devices
+from bluetooth_manager import (
+    CrusherBluetoothManager,
+    DEVICE_EQ_PRESETS,
+    HEADSET_BUTTONS,
+    HEADSET_BUTTON_ACTIONS,
+    discover_paired_crusher_devices,
+)
 from boost_engine import EngineAnalysisFrame, FrequencyBoostEngine
 from i18n import get_strings
 from models import (
@@ -185,6 +191,7 @@ class AppSignals(QObject):
     voice_status = Signal(str, str)
     voice_download_progress = Signal(float)
     voice_command = Signal(object)
+    headset_update = Signal(str, object)
 
 
 class CrusherDesktopWindow(QMainWindow):
@@ -200,6 +207,11 @@ class CrusherDesktopWindow(QMainWindow):
         self.latest_frame: Optional[EngineAnalysisFrame] = None
         self.voice_enabled = False
         self.last_voice_cmd: str = ""
+        self.anc_mode: str = "anc"
+        self.anc_level_pct: int = 100
+        self.stay_aware_level_pct: int = 100
+        self.device_eq_idx: int = 1
+        self.multipoint_enabled: bool = True
 
         self.signals = AppSignals()
         self.signals.bt_state.connect(self._on_bt_state)
@@ -209,12 +221,14 @@ class CrusherDesktopWindow(QMainWindow):
         self.signals.voice_status.connect(self._on_voice_status)
         self.signals.voice_download_progress.connect(self._on_voice_download_progress)
         self.signals.voice_command.connect(self._on_voice_command)
+        self.signals.headset_update.connect(self._on_headset_update)
 
         self.engine = FrequencyBoostEngine(self.config)
         self.bt = CrusherBluetoothManager(
             on_state_changed=lambda s, d: self.signals.bt_state.emit(s, d),
             on_level_sent=lambda lvl: self.signals.level_sent.emit(lvl),
             on_wheel_scroll=lambda d: self.signals.wheel_scroll.emit(d),
+            on_headset_update=lambda k, v: self.signals.headset_update.emit(k, v),
         )
         self.audio = SystemAudioCapture(
             on_pcm_frame=self._on_audio_pcm,
@@ -254,6 +268,7 @@ class CrusherDesktopWindow(QMainWindow):
         main_layout.addWidget(self._build_header_card())
         main_layout.addWidget(self._build_spectrum_card())
         main_layout.addWidget(self._build_tuning_card())
+        main_layout.addWidget(self._build_headset_settings_card())
         main_layout.addWidget(self._build_voice_card())
         main_layout.addWidget(self._build_presets_card())
         main_layout.addStretch()
@@ -575,6 +590,136 @@ class CrusherDesktopWindow(QMainWindow):
 
         return card
 
+    def _build_headset_settings_card(self) -> QFrame:
+        card = self._card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        self.headset_title_lbl = QLabel("Headset-Einstellungen")
+        self.headset_title_lbl.setObjectName("SectionTitle")
+        lay.addWidget(self.headset_title_lbl)
+
+        self.headset_hint_lbl = QLabel("Mit Crusher ANC 2 verbinden, um ANC, EQ, Multipoint & Tasten zu steuern")
+        self.headset_hint_lbl.setObjectName("Muted")
+        self.headset_hint_lbl.setWordWrap(True)
+        lay.addWidget(self.headset_hint_lbl)
+
+        self.headset_body = QWidget()
+        body = QVBoxLayout(self.headset_body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(10)
+
+        # 1. ANC / Stay-Aware / Off + Level slider
+        self.anc_section_lbl = QLabel("ANC & Stay-Aware (Talk-Through)")
+        self.anc_section_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        body.addWidget(self.anc_section_lbl)
+
+        anc_row = QHBoxLayout()
+        anc_row.setSpacing(6)
+        self.anc_buttons: Dict[str, QPushButton] = {}
+        for key, label in (("anc", "ANC"), ("stay_aware", "Stay-Aware"), ("off", "Off")):
+            b = QPushButton(label)
+            b.setObjectName("Chip")
+            b.clicked.connect(lambda _=False, m=key: self._on_anc_mode_clicked(m))
+            anc_row.addWidget(b, 1)
+            self.anc_buttons[key] = b
+        body.addLayout(anc_row)
+
+        self.anc_level_container = QWidget()
+        al_lay = QVBoxLayout(self.anc_level_container)
+        al_lay.setContentsMargins(0, 0, 0, 0)
+        al_lay.setSpacing(4)
+        al_hdr = QHBoxLayout()
+        self.anc_level_lbl = QLabel("ANC-Stärke")
+        self.anc_level_val = QLabel("100%")
+        self.anc_level_val.setStyleSheet("font-family: Consolas; color: #2997FF; font-weight: bold; background: transparent;")
+        al_hdr.addWidget(self.anc_level_lbl, 1)
+        al_hdr.addWidget(self.anc_level_val)
+        al_lay.addLayout(al_hdr)
+        self.anc_level_slider = QSlider(Qt.Horizontal)
+        self.anc_level_slider.setObjectName("BlueSlider")
+        self.anc_level_slider.setRange(0, 100)
+        self.anc_level_slider.setValue(100)
+        self.anc_level_slider.valueChanged.connect(self._on_anc_level_changed)
+        al_lay.addWidget(self.anc_level_slider)
+        body.addWidget(self.anc_level_container)
+
+        # 2. On-Device EQ Presets
+        self.device_eq_lbl = QLabel("Kopfhörer-EQ (On-Device)")
+        self.device_eq_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        body.addWidget(self.device_eq_lbl)
+        eq_row = QHBoxLayout()
+        eq_row.setSpacing(6)
+        self.device_eq_buttons: Dict[int, QPushButton] = {}
+        for idx, label in DEVICE_EQ_PRESETS:
+            b = QPushButton(label)
+            b.setObjectName("Chip")
+            b.clicked.connect(lambda _=False, i=idx: self._on_device_eq_clicked(i))
+            eq_row.addWidget(b, 1)
+            self.device_eq_buttons[idx] = b
+        body.addLayout(eq_row)
+
+        # 3. Multipoint Pairing Toggle
+        mp_box = QFrame()
+        mp_box.setObjectName("InnerBox")
+        mp_row = QHBoxLayout(mp_box)
+        mp_row.setContentsMargins(12, 8, 12, 8)
+        self.multipoint_lbl = QLabel("Multipoint-Verbindung (2 Geräte)")
+        self.multipoint_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        mp_row.addWidget(self.multipoint_lbl, 1)
+        self.multipoint_btn = QPushButton("Aktivieren")
+        self.multipoint_btn.setObjectName("Chip")
+        self.multipoint_btn.clicked.connect(self._on_multipoint_toggle)
+        mp_row.addWidget(self.multipoint_btn)
+        body.addWidget(mp_box)
+
+        # 4. Button Mapping (Collapsible 12-Gesture Editor)
+        bm_box = QFrame()
+        bm_box.setObjectName("InnerBox")
+        bm_lay = QVBoxLayout(bm_box)
+        bm_lay.setContentsMargins(12, 8, 12, 8)
+        bm_lay.setSpacing(6)
+        bm_hdr = QHBoxLayout()
+        self.button_map_lbl = QLabel("Tastenbelegung (12 Gesten)")
+        self.button_map_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        bm_hdr.addWidget(self.button_map_lbl, 1)
+        self.button_map_toggle_btn = QPushButton("Anzeigen")
+        self.button_map_toggle_btn.setObjectName("Chip")
+        self.button_map_toggle_btn.clicked.connect(self._on_toggle_button_mapping)
+        bm_hdr.addWidget(self.button_map_toggle_btn)
+        bm_lay.addLayout(bm_hdr)
+
+        self.button_map_container = QWidget()
+        bm_grid = QGridLayout(self.button_map_container)
+        bm_grid.setContentsMargins(0, 4, 0, 0)
+        bm_grid.setSpacing(6)
+        self.button_combos: Dict[str, QComboBox] = {}
+        for row_idx, (btn_id, btn_label) in enumerate(HEADSET_BUTTONS):
+            lbl = QLabel(btn_label)
+            lbl.setObjectName("Muted")
+            cb = QComboBox()
+            cb.setStyleSheet(
+                "QComboBox { background-color: #151A23; color: #F5F7FA; border: 1px solid #232A36; "
+                "border-radius: 6px; padding: 3px 8px; font-size: 12px; } "
+                "QComboBox QAbstractItemView { background-color: #10141C; color: #F5F7FA; "
+                "selection-background-color: #1E3A5F; }"
+            )
+            for act_id, act_label in HEADSET_BUTTON_ACTIONS:
+                cb.addItem(act_label, act_id)
+            cb.setCurrentIndex(len(HEADSET_BUTTON_ACTIONS) - 1)
+            cb.currentIndexChanged.connect(lambda _idx, bid=btn_id, box=cb: self._on_button_mapping_changed(bid, box))
+            bm_grid.addWidget(lbl, row_idx, 0)
+            bm_grid.addWidget(cb, row_idx, 1)
+            self.button_combos[btn_id] = cb
+        self.button_map_container.hide()
+        bm_lay.addWidget(self.button_map_container)
+        body.addWidget(bm_box)
+
+        self.headset_body.hide()
+        lay.addWidget(self.headset_body)
+        return card
+
     def _build_voice_card(self) -> QFrame:
         card = self._card()
         lay = QVBoxLayout(card)
@@ -725,6 +870,21 @@ class CrusherDesktopWindow(QMainWindow):
         self.voice_d2_lbl.setText(s["voice_cat_wake_desc"])
         self.presets_title_lbl.setText(s["presets_title"])
         self.save_preset_btn.setText(s["btn_save_preset"])
+        self.headset_title_lbl.setText(s["headset_title"])
+        self.headset_hint_lbl.setText(s["headset_connect_hint"])
+        self.anc_section_lbl.setText(s["anc_section"])
+        self.anc_level_lbl.setText(
+            s["stay_aware_level"] if self.anc_mode == "stay_aware" else s["anc_level"]
+        )
+        self.device_eq_lbl.setText(s["device_eq"])
+        self.multipoint_lbl.setText(s["multipoint_label"])
+        self.multipoint_btn.setText(
+            s["voice_disable"] if self.multipoint_enabled else s["voice_enable"]
+        )
+        self.button_map_lbl.setText(s["button_mapping"])
+        self.button_map_toggle_btn.setText(
+            s["btn_hide"] if self.button_map_container.isVisible() else s["btn_show"]
+        )
 
     def _on_scan_clicked(self) -> None:
         s = get_strings(self.config.language)
@@ -1028,6 +1188,9 @@ class CrusherDesktopWindow(QMainWindow):
             mac = self.bt._connected_mac or detail
             self.status_label.setText(f"{s['status_connected']} • {mac}")
             self.connect_btn.setText(s["btn_disconnect"])
+            self.headset_hint_lbl.hide()
+            self.headset_body.show()
+            self._refresh_headset_controls()
             if self.voice_enabled:
                 self._start_voice_pipeline()
         elif status == "connecting":
@@ -1035,9 +1198,100 @@ class CrusherDesktopWindow(QMainWindow):
         elif status == "disconnected":
             self.status_label.setText(s["status_disconnected"])
             self.connect_btn.setText(s["btn_connect"])
+            self.headset_body.hide()
+            self.headset_hint_lbl.show()
         elif status == "error":
             self.status_label.setText(detail)
             self.connect_btn.setText(s["btn_connect"])
+            self.headset_body.hide()
+            self.headset_hint_lbl.show()
+
+    def _on_anc_mode_clicked(self, mode: str) -> None:
+        self.anc_mode = mode
+        self.bt.set_anc_mode(mode)
+        self._refresh_headset_controls()
+
+    def _on_anc_level_changed(self, val: int) -> None:
+        if self.anc_mode == "stay_aware":
+            self.stay_aware_level_pct = val
+        else:
+            self.anc_level_pct = val
+        self.anc_level_val.setText(f"{val}%")
+        self.bt.set_anc_level(self.anc_mode, val)
+
+    def _on_device_eq_clicked(self, idx: int) -> None:
+        self.device_eq_idx = idx
+        self.bt.set_device_eq(idx)
+        self._refresh_headset_controls()
+
+    def _on_multipoint_toggle(self) -> None:
+        self.multipoint_enabled = not self.multipoint_enabled
+        self.bt.set_multipoint(self.multipoint_enabled)
+        self._refresh_headset_controls()
+
+    def _on_toggle_button_mapping(self) -> None:
+        s = get_strings(self.config.language)
+        vis = not self.button_map_container.isVisible()
+        self.button_map_container.setVisible(vis)
+        self.button_map_toggle_btn.setText(s["btn_hide"] if vis else s["btn_show"])
+        if vis:
+            self.bt.query_button_mappings()
+
+    def _on_button_mapping_changed(self, btn_id: str, combo: QComboBox) -> None:
+        act_id = str(combo.currentData() or "device.no_action")
+        self.bt.set_button_mapping(btn_id, act_id)
+
+    def _on_headset_update(self, kind: str, value: object) -> None:
+        if kind == "anc_mode" and isinstance(value, str):
+            self.anc_mode = value
+            self._refresh_headset_controls()
+        elif kind == "eq" and isinstance(value, int):
+            self.device_eq_idx = value
+            self._refresh_headset_controls()
+        elif kind == "multipoint" and isinstance(value, bool):
+            self.multipoint_enabled = value
+            self._refresh_headset_controls()
+        elif kind == "button" and isinstance(value, tuple) and len(value) == 2:
+            btn_id, act_id = value
+            cb = self.button_combos.get(btn_id)
+            if cb is not None:
+                cb.blockSignals(True)
+                for i in range(cb.count()):
+                    if str(cb.itemData(i)) == act_id:
+                        cb.setCurrentIndex(i)
+                        break
+                cb.blockSignals(False)
+
+    def _refresh_headset_controls(self) -> None:
+        s = get_strings(self.config.language)
+        for key, btn in self.anc_buttons.items():
+            sel = self.anc_mode == key
+            btn.setProperty("selectedOrange", sel and key == "stay_aware")
+            btn.setProperty("selectedBlue", sel and key != "stay_aware")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+        self.anc_level_container.setVisible(self.anc_mode != "off")
+        pct = self.stay_aware_level_pct if self.anc_mode == "stay_aware" else self.anc_level_pct
+        self.anc_level_lbl.setText(
+            s["stay_aware_level"] if self.anc_mode == "stay_aware" else s["anc_level"]
+        )
+        self.anc_level_slider.blockSignals(True)
+        self.anc_level_slider.setValue(pct)
+        self.anc_level_slider.blockSignals(False)
+        self.anc_level_val.setText(f"{pct}%")
+
+        for idx, btn in self.device_eq_buttons.items():
+            sel = self.device_eq_idx == idx
+            btn.setProperty("selectedOrange", sel)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+        self.multipoint_btn.setText(
+            s["voice_disable"] if self.multipoint_enabled else s["voice_enable"]
+        )
+        self.multipoint_btn.setProperty("selectedBlue", self.multipoint_enabled)
+        self.multipoint_btn.style().unpolish(self.multipoint_btn)
+        self.multipoint_btn.style().polish(self.multipoint_btn)
 
     def _on_level_sent(self, level: int) -> None:
         self.level_badge.setText(f"Level: {level} / 100")

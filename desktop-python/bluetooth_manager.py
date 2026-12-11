@@ -23,6 +23,86 @@ logger = logging.getLogger(__name__)
 SPP_UUID = "00001101-0000-1000-8000-00805F9B34FB"
 RFCOMM_CHANNEL_CONTROL = 9
 RFCOMM_CHANNEL_VOICE = 11
+RFCOMM_CHANNEL_RACE = 21
+
+HEADSET_BUTTONS: List[Tuple[str, str]] = [
+    ("upper.click", "Vol+ 1×"),
+    ("upper.click2", "Vol+ 2×"),
+    ("upper.click3", "Vol+ 3×"),
+    ("upper.hold_up", "Vol+ Hold"),
+    ("centr.click2", "Mid 2×"),
+    ("centr.click3", "Mid 3×"),
+    ("centr.hold_up", "Mid Hold"),
+    ("lower.click", "Vol- 1×"),
+    ("lower.click2", "Vol- 2×"),
+    ("lower.click3", "Vol- 3×"),
+    ("lower.hold_up", "Vol- Hold"),
+    ("rotor.click2", "Wheel 2×"),
+]
+
+HEADSET_BUTTON_ACTIONS: List[Tuple[str, str]] = [
+    ("volume.up", "Volume +"),
+    ("volume.down", "Volume -"),
+    ("media.play_pause", "Play / Pause"),
+    ("media.next", "Next Track"),
+    ("media.prev", "Prev Track"),
+    ("spotify.onetouch", "Spotify Tap"),
+    ("assistant.toggle", "Voice Assistant"),
+    ("remote.hid_volume_down", "Take Photo"),
+    ("device.no_action", "Disabled"),
+]
+
+DEVICE_EQ_PRESETS: List[Tuple[int, str]] = [
+    (1, "Music"),
+    (2, "Bass Boost"),
+    (3, "Podcast"),
+    (4, "Custom"),
+]
+
+
+def race_query_eq() -> bytes:
+    return bytes([0x05, 0x5A, 0x04, 0x00, 0x01, 0x09, 0x00, 0x00])
+
+
+def race_set_eq(preset_index: int) -> bytes:
+    idx = max(1, min(4, int(preset_index)))
+    return bytes([0x05, 0x5A, 0x05, 0x00, 0x00, 0x09, 0x00, 0x00, idx])
+
+
+def parse_race_eq_index(packet: bytes) -> Optional[int]:
+    if len(packet) >= 10 and packet[0] == 0x05 and packet[1] == 0x5B and packet[4] == 0x01 and packet[5] == 0x09:
+        return int(packet[9])
+    return None
+
+
+def race_query_multipoint() -> bytes:
+    return bytes([0x05, 0x5A, 0x04, 0x00, 0x83, 0x2C, 0x10, 0x00])
+
+
+def race_set_multipoint(enabled: bool) -> bytes:
+    return bytes([0x05, 0x5A, 0x05, 0x00, 0x82, 0x2C, 0x10, 0x00, 0x01 if enabled else 0x00])
+
+
+def parse_race_multipoint(packet: bytes) -> Optional[bool]:
+    if len(packet) >= 10 and packet[0] == 0x05 and packet[1] == 0x5B and packet[4] == 0x83 and packet[5] == 0x2C:
+        return packet[9] != 0
+    return None
+
+
+def race_select_anc_filter(is_stay_aware: bool) -> bytes:
+    return bytes([0x05, 0x5A, 0x06, 0x00, 0x06, 0x0E, 0x00, 0x0A, 0x09 if is_stay_aware else 0x01, 0x00])
+
+
+def race_set_anc_gain_db(gain_db: float) -> bytes:
+    scaled = max(-2000, min(0, int(round(max(-20.0, min(0.0, float(gain_db))) * 100.0))))
+    lo = scaled & 0xFF
+    hi = (scaled >> 8) & 0xFF
+    return bytes([0x05, 0x5A, 0x06, 0x00, 0x06, 0x0E, 0x00, 0x0F, lo, hi])
+
+
+def level_percent_to_anc_gain_db(percent: int) -> float:
+    p = max(0, min(100, int(percent)))
+    return -20.0 + (p / 100.0) * 20.0
 
 TARGET_NAME = "Crusher ANC 2"
 TARGET_MAC_PREFIX = "30:E1:AA"
@@ -359,14 +439,18 @@ class CrusherBluetoothManager:
         on_state_changed: Optional[Callable[[str, str], None]] = None,
         on_level_sent: Optional[Callable[[int], None]] = None,
         on_wheel_scroll: Optional[Callable[[int], None]] = None,
+        on_headset_update: Optional[Callable[[str, object], None]] = None,
     ) -> None:
         self.on_state_changed = on_state_changed
         self.on_level_sent = on_level_sent
         self.on_wheel_scroll = on_wheel_scroll
+        self.on_headset_update = on_headset_update
 
         self._lock = threading.RLock()
+        self._race_lock = threading.RLock()
         self._sock: Optional[socket.socket] = None
         self._voice_sock: Optional[socket.socket] = None
+        self._race_sock = None
         self._connected_mac: Optional[str] = None
         self._connected_name: str = TARGET_NAME
 
@@ -442,6 +526,7 @@ class CrusherBluetoothManager:
                     return False
 
                 self._emit_state("connected", target_mac)
+                threading.Thread(target=self.query_headset_settings, daemon=True).start()
                 return True
             except Exception as exc:
                 logger.error("Bluetooth RFCOMM connect failed: %s", exc)
@@ -544,6 +629,12 @@ class CrusherBluetoothManager:
             except Exception:
                 pass
             self._voice_sock = None
+        if self._race_sock is not None:
+            try:
+                self._race_sock.close()
+            except Exception:
+                pass
+            self._race_sock = None
         if self._sock is not None:
             try:
                 self._sock.close()
@@ -551,6 +642,127 @@ class CrusherBluetoothManager:
                 pass
             self._sock = None
         self._connected_mac = None
+
+    # ------------------------------------------------------------------ Headset Settings (Ch.9 AT + Ch.21 RACE)
+    def _handle_headset_notification(self, line: str) -> None:
+        if not self.on_headset_update:
+            return
+        low = line.lower()
+        if low.startswith(".uiaudio:anc,on"):
+            self.on_headset_update("anc_mode", "anc")
+        elif low.startswith(".uiaudio:transparency,on"):
+            self.on_headset_update("anc_mode", "stay_aware")
+        elif low.startswith(".uiaudio:anc,off"):
+            self.on_headset_update("anc_mode", "off")
+        elif low.startswith(".ui:used,headset,"):
+            rest = line.strip()[len(".UI:used,headset,") :]
+            parts = rest.split(",")
+            btn = parts[0].strip() if parts else ""
+            act = parts[1].strip() if len(parts) > 1 and parts[1].strip() else "device.no_action"
+            if btn:
+                self.on_headset_update("button", (btn, act))
+
+    def _send_race_command(self, packet: bytes, read_response: bool = True) -> Optional[bytes]:
+        if not self.is_connected or not self._connected_mac:
+            return None
+        with self._race_lock:
+            if self._race_sock is None:
+                try:
+                    self._race_sock = _open_rfcomm_channel(self._connected_mac, RFCOMM_CHANNEL_RACE, timeout_s=4.0)
+                    self._race_sock.settimeout(0.5)
+                except Exception as exc:
+                    logger.warning("Airoha RACE Channel 21 unavailable: %s", exc)
+                    self._race_sock = None
+                    return None
+            try:
+                self._race_sock.sendall(packet)
+                if not read_response:
+                    return b""
+                return self._race_sock.recv(256)
+            except socket.timeout:
+                return None
+            except Exception as exc:
+                logger.warning("RACE I/O error: %s", exc)
+                try:
+                    self._race_sock.close()
+                except Exception:
+                    pass
+                self._race_sock = None
+                return None
+
+    def set_anc_mode(self, mode: str) -> None:
+        if not self.is_connected:
+            return
+        cmd_map = {
+            "anc": "AT.UIAUDIO=anc,on\r\n",
+            "stay_aware": "AT.UIAUDIO=transparency,on\r\n",
+            "off": "AT.UIAUDIO=anc,off\r\n",
+        }
+        cmd = cmd_map.get(mode)
+        if cmd:
+            self._raw_queue.put((cmd, None, []))
+
+    def set_anc_level(self, mode: str, percent: int) -> None:
+        if not self.is_connected:
+            return
+        is_stay_aware = mode == "stay_aware"
+        gain_db = level_percent_to_anc_gain_db(percent)
+
+        def _send():
+            self._send_race_command(race_select_anc_filter(is_stay_aware), read_response=True)
+            self._send_race_command(race_set_anc_gain_db(gain_db), read_response=True)
+
+        threading.Thread(target=_send, daemon=True).start()
+
+    def set_device_eq(self, preset_index: int) -> None:
+        if not self.is_connected:
+            return
+        threading.Thread(
+            target=self._send_race_command,
+            args=(race_set_eq(preset_index), True),
+            daemon=True,
+        ).start()
+
+    def set_multipoint(self, enabled: bool) -> None:
+        if not self.is_connected:
+            return
+        threading.Thread(
+            target=self._send_race_command,
+            args=(race_set_multipoint(enabled), True),
+            daemon=True,
+        ).start()
+
+    def query_headset_settings(self) -> None:
+        if not self.is_connected:
+            return
+        eq_resp = self._send_race_command(race_query_eq(), read_response=True)
+        if eq_resp and self.on_headset_update:
+            idx = parse_race_eq_index(eq_resp)
+            if idx in (1, 2, 3, 4):
+                self.on_headset_update("eq", idx)
+        mp_resp = self._send_race_command(race_query_multipoint(), read_response=True)
+        if mp_resp and self.on_headset_update:
+            mp = parse_race_multipoint(mp_resp)
+            if mp is not None:
+                self.on_headset_update("multipoint", mp)
+
+    def query_button_mappings(self) -> None:
+        if not self.is_connected:
+            return
+
+        def _query():
+            for btn_id, _ in HEADSET_BUTTONS:
+                if not self.is_connected:
+                    break
+                self.send_raw_sync(f"AT.UI=used,headset,{btn_id}\r\n", timeout_s=0.4)
+                time.sleep(0.03)
+
+        threading.Thread(target=_query, daemon=True).start()
+
+    def set_button_mapping(self, button_id: str, action_id: str) -> None:
+        if not self.is_connected:
+            return
+        self._raw_queue.put((f"AT.UI=set,headset,{button_id},{action_id}\r\n", None, []))
 
     def _emit_state(self, status: str, detail: str) -> None:
         if self.on_state_changed:
@@ -573,6 +785,7 @@ class CrusherBluetoothManager:
                         except queue.Full:
                             pass
                         self._handle_potential_wheel_line(line)
+                        self._handle_headset_notification(line)
             except socket.timeout:
                 continue
             except OSError:

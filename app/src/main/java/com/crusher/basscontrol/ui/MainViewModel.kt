@@ -5,7 +5,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.crusher.basscontrol.CrusherApplication
 import com.crusher.basscontrol.audio.EngineAnalysisFrame
+import com.crusher.basscontrol.bluetooth.AncMode
 import com.crusher.basscontrol.bluetooth.BluetoothConnectionState
+import com.crusher.basscontrol.bluetooth.DeviceEqPreset
+import com.crusher.basscontrol.bluetooth.HeadsetButton
+import com.crusher.basscontrol.bluetooth.HeadsetButtonAction
+import com.crusher.basscontrol.bluetooth.HeadsetSettingsState
 import com.crusher.basscontrol.data.AppLanguage
 import com.crusher.basscontrol.data.AutoBassProfile
 import com.crusher.basscontrol.data.BassControlMode
@@ -51,7 +56,8 @@ data class CrusherUiState(
     ),
     val config: BassEngineConfig = BassEngineConfig(),
     val presets: List<BassPreset> = DefaultPresets.all,
-    val activePresetId: String? = null
+    val activePresetId: String? = null,
+    val headsetSettings: HeadsetSettingsState = HeadsetSettingsState()
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -96,9 +102,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val voiceStateFlow = combine(
         controller.voiceControlEnabled,
         controller.voiceControlState,
-        controller.lastVoiceCommand
-    ) { enabled, state, lastCmd ->
-        VoiceSnapshot(enabled, state, lastCmd)
+        controller.lastVoiceCommand,
+        controller.headsetSettings
+    ) { enabled, state, lastCmd, headset ->
+        VoiceSnapshot(enabled, state, lastCmd, headset)
     }
 
     private val mediaFrameFlow = combine(
@@ -129,7 +136,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             latestFrame = frame,
             config = cfg,
             presets = presets,
-            activePresetId = presetId
+            activePresetId = presetId,
+            headsetSettings = voice.headsetSettings
         )
     }.stateIn(
         scope = viewModelScope,
@@ -255,6 +263,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             presetId = null
         )
     }
+
+    fun onSelectAncMode(mode: AncMode) = controller.setAncMode(mode)
+    fun onUpdateAncLevel(mode: AncMode, percent: Int) = controller.setAncLevel(mode, percent)
+    fun onSelectDeviceEqPreset(preset: DeviceEqPreset) = controller.setDeviceEqPreset(preset)
+    fun onToggleMultipoint(enabled: Boolean) = controller.setMultipointEnabled(enabled)
+    fun onQueryButtonMappings() = controller.queryButtonMappings()
+    fun onSetButtonMapping(button: HeadsetButton, action: HeadsetButtonAction) =
+        controller.setButtonMapping(button, action)
 
     fun onRecalibrateSong() {
         controller.notifyNewSong()
@@ -391,6 +407,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private data class VoiceSnapshot(
         val enabled: Boolean,
         val state: VoiceControlState,
-        val lastCommand: String?
+        val lastCommand: String?,
+        val headsetSettings: HeadsetSettingsState
     )
 }

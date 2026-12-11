@@ -75,6 +75,14 @@ class CrusherBluetoothManager(
     private var voiceSocket: BluetoothSocket? = null
     private var voiceReaderJob: Job? = null
 
+    private val raceMutex = Mutex()
+    private var raceSocket: BluetoothSocket? = null
+    private var raceOutputStream: OutputStream? = null
+    private var raceInputStream: InputStream? = null
+
+    private val _headsetSettings = MutableStateFlow(HeadsetSettingsState())
+    val headsetSettings: StateFlow<HeadsetSettingsState> = _headsetSettings.asStateFlow()
+
     private var readerJob: Job? = null
     private var writerJob: Job? = null
 
@@ -203,6 +211,10 @@ class CrusherBluetoothManager(
                     deviceName = deviceName,
                     macAddress = macAddress
                 )
+                // Query initial Headset Settings (EQ, Multipoint, Buttons) in background without blocking connect
+                scope.launch {
+                    queryHeadsetSettings()
+                }
                 true
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to connect to Crusher ANC 2", e)
@@ -436,6 +448,7 @@ class CrusherBluetoothManager(
                         _lastDeviceResponse.value = trimmed
                         incomingLines.trySend(trimmed)
                         handlePotentialWheelLine(trimmed)
+                        handleHeadsetNotificationLine(trimmed)
                     }
                 }
             } catch (e: IOException) {
@@ -636,8 +649,210 @@ class CrusherBluetoothManager(
         }
     }
 
+    // --- Headset Settings: ANC / Stay-Aware, On-Device EQ, Multipoint & Button Mapping ---
+
+    private fun handleHeadsetNotificationLine(line: String) {
+        val lower = line.lowercase()
+        when {
+            lower.startsWith(".uiaudio:anc,on") ->
+                _headsetSettings.value = _headsetSettings.value.copy(ancMode = AncMode.ANC)
+            lower.startsWith(".uiaudio:transparency,on") ->
+                _headsetSettings.value = _headsetSettings.value.copy(ancMode = AncMode.STAY_AWARE)
+            lower.startsWith(".uiaudio:anc,off") ->
+                _headsetSettings.value = _headsetSettings.value.copy(ancMode = AncMode.OFF)
+            lower.startsWith(".ui:used,headset,") -> {
+                CrusherProtocol.parseButtonMappingLine(line)?.let { (btnId, actId) ->
+                    val btn = HeadsetButton.entries.firstOrNull { it.protocolId.equals(btnId, ignoreCase = true) }
+                    if (btn != null) {
+                        val updated = _headsetSettings.value.buttonMappings.toMutableMap()
+                        updated[btn] = HeadsetButtonAction.fromProtocolId(actId)
+                        _headsetSettings.value = _headsetSettings.value.copy(buttonMappings = updated)
+                    }
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openRaceChannel21Socket(device: BluetoothDevice): BluetoothSocket {
+        try {
+            val method = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+            val s = method.invoke(device, CrusherProtocol.RACE_RFCOMM_CHANNEL) as BluetoothSocket
+            s.connect()
+            Log.d(TAG, "Connected to Airoha RACE Channel ${CrusherProtocol.RACE_RFCOMM_CHANNEL}")
+            return s
+        } catch (e: Exception) {
+            Log.w(TAG, "Secure Channel 21 failed (${e.message}), trying insecure Channel 21...")
+        }
+        val insecureMethod = device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
+        val s = insecureMethod.invoke(device, CrusherProtocol.RACE_RFCOMM_CHANNEL) as BluetoothSocket
+        s.connect()
+        Log.d(TAG, "Connected to insecure Airoha RACE Channel ${CrusherProtocol.RACE_RFCOMM_CHANNEL}")
+        return s
+    }
+
+    private suspend fun ensureRaceSocket(): Boolean = raceMutex.withLock {
+        if (raceSocket?.isConnected == true && raceOutputStream != null && raceInputStream != null) {
+            return@withLock true
+        }
+        val device = connectedDevice ?: return@withLock false
+        return@withLock withContext(Dispatchers.IO) {
+            try {
+                closeRaceSocketInternal()
+                val s = openRaceChannel21Socket(device)
+                raceSocket = s
+                raceOutputStream = s.outputStream
+                raceInputStream = s.inputStream
+                _headsetSettings.value = _headsetSettings.value.copy(isRaceConnected = true)
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Airoha RACE Channel 21 unavailable: ${e.message}")
+                closeRaceSocketInternal()
+                false
+            }
+        }
+    }
+
+    private suspend fun sendRaceCommand(packet: ByteArray, readResponse: Boolean = true): ByteArray? = raceMutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (raceSocket?.isConnected != true) {
+                val device = connectedDevice ?: return@withContext null
+                try {
+                    closeRaceSocketInternal()
+                    val s = openRaceChannel21Socket(device)
+                    raceSocket = s
+                    raceOutputStream = s.outputStream
+                    raceInputStream = s.inputStream
+                    _headsetSettings.value = _headsetSettings.value.copy(isRaceConnected = true)
+                } catch (e: Exception) {
+                    Log.w(TAG, "RACE connect failed: ${e.message}")
+                    closeRaceSocketInternal()
+                    return@withContext null
+                }
+            }
+            val out = raceOutputStream ?: return@withContext null
+            val inp = raceInputStream ?: return@withContext null
+            try {
+                // Drain any stale bytes before sending
+                while (inp.available() > 0) {
+                    inp.read(ByteArray(minOf(inp.available(), 256)))
+                }
+                out.write(packet)
+                out.flush()
+                if (!readResponse) return@withContext ByteArray(0)
+
+                val deadline = System.currentTimeMillis() + 600L
+                val buf = ByteArray(256)
+                while (System.currentTimeMillis() < deadline) {
+                    if (inp.available() > 0) {
+                        val n = inp.read(buf)
+                        if (n > 0) return@withContext buf.copyOf(n)
+                    }
+                    delay(15L)
+                }
+                null
+            } catch (e: IOException) {
+                Log.w(TAG, "RACE I/O error: ${e.message}")
+                closeRaceSocketInternal()
+                null
+            }
+        }
+    }
+
+    private fun closeRaceSocketInternal() {
+        try { raceInputStream?.close() } catch (_: IOException) {}
+        try { raceOutputStream?.close() } catch (_: IOException) {}
+        try { raceSocket?.close() } catch (_: IOException) {}
+        raceInputStream = null
+        raceOutputStream = null
+        raceSocket = null
+        _headsetSettings.value = _headsetSettings.value.copy(isRaceConnected = false)
+    }
+
+    fun setAncMode(mode: AncMode) {
+        if (_connectionState.value !is BluetoothConnectionState.Connected) return
+        val cmd = when (mode) {
+            AncMode.ANC -> CrusherProtocol.cmdAncOn()
+            AncMode.STAY_AWARE -> CrusherProtocol.cmdStayAwareOn()
+            AncMode.OFF -> CrusherProtocol.cmdAncOff()
+        }
+        _headsetSettings.value = _headsetSettings.value.copy(ancMode = mode)
+        rawCommandChannel.trySend(QueuedCommand.Raw(cmd))
+    }
+
+    fun setAncLevel(mode: AncMode, percent: Int) {
+        if (_connectionState.value !is BluetoothConnectionState.Connected) return
+        val clamped = percent.coerceIn(0, 100)
+        val isStayAware = mode == AncMode.STAY_AWARE
+        _headsetSettings.value = if (isStayAware) {
+            _headsetSettings.value.copy(stayAwareLevelPercent = clamped)
+        } else {
+            _headsetSettings.value.copy(ancLevelPercent = clamped)
+        }
+        val gainDb = CrusherProtocol.levelPercentToAncGainDb(clamped)
+        scope.launch {
+            sendRaceCommand(CrusherProtocol.raceSelectAncFilter(isStayAware), readResponse = true)
+            sendRaceCommand(CrusherProtocol.raceSetAncGainDb(gainDb), readResponse = true)
+        }
+    }
+
+    fun setDeviceEqPreset(preset: DeviceEqPreset) {
+        if (_connectionState.value !is BluetoothConnectionState.Connected) return
+        _headsetSettings.value = _headsetSettings.value.copy(deviceEqPreset = preset)
+        scope.launch {
+            sendRaceCommand(CrusherProtocol.raceSetEqPreset(preset.raceIndex), readResponse = true)
+        }
+    }
+
+    fun setMultipointEnabled(enabled: Boolean) {
+        if (_connectionState.value !is BluetoothConnectionState.Connected) return
+        _headsetSettings.value = _headsetSettings.value.copy(multipointEnabled = enabled)
+        scope.launch {
+            sendRaceCommand(CrusherProtocol.raceSetMultipoint(enabled), readResponse = true)
+        }
+    }
+
+    suspend fun queryHeadsetSettings() {
+        if (_connectionState.value !is BluetoothConnectionState.Connected) return
+        if (ensureRaceSocket()) {
+            sendRaceCommand(CrusherProtocol.raceQueryEqPreset(), readResponse = true)?.let { resp ->
+                CrusherProtocol.parseRaceEqPresetIndex(resp)?.let { idx ->
+                    DeviceEqPreset.fromRaceIndex(idx)?.let { preset ->
+                        _headsetSettings.value = _headsetSettings.value.copy(deviceEqPreset = preset)
+                    }
+                }
+            }
+            sendRaceCommand(CrusherProtocol.raceQueryMultipoint(), readResponse = true)?.let { resp ->
+                CrusherProtocol.parseRaceMultipointEnabled(resp)?.let { mp ->
+                    _headsetSettings.value = _headsetSettings.value.copy(multipointEnabled = mp)
+                }
+            }
+        }
+    }
+
+    fun queryButtonMappings() {
+        if (_connectionState.value !is BluetoothConnectionState.Connected) return
+        scope.launch {
+            for (btn in HeadsetButton.entries) {
+                sendRawCommandAndAwait(CrusherProtocol.cmdQueryButton(btn.protocolId))
+                delay(30L)
+            }
+        }
+    }
+
+    fun setButtonMapping(button: HeadsetButton, action: HeadsetButtonAction) {
+        if (_connectionState.value !is BluetoothConnectionState.Connected) return
+        val updated = _headsetSettings.value.buttonMappings.toMutableMap()
+        updated[button] = action
+        _headsetSettings.value = _headsetSettings.value.copy(buttonMappings = updated)
+        rawCommandChannel.trySend(
+            QueuedCommand.Raw(CrusherProtocol.cmdSetButton(button.protocolId, action.protocolId))
+        )
+    }
+
     private fun closeSocketInternal() {
         stopVoiceStreamInternal(sendStopCommand = false)
+        closeRaceSocketInternal()
         writerJob?.cancel()
         writerJob = null
         readerJob?.cancel()

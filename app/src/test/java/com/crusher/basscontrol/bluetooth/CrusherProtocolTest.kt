@@ -87,4 +87,24 @@ class CrusherProtocolTest {
         assertEquals(42, CrusherProtocol.parseCrusherLevelPercent("level: 42"))
         assertEquals(null, CrusherProtocol.parseCrusherLevelPercent("OK"))
     }
+
+    @Test
+    fun headsetSettings_atAndRacePacketsMatchCapturedProtocol() {
+        assertEquals("AT.UIAUDIO=anc,on\r\n", CrusherProtocol.cmdAncOn())
+        assertEquals("AT.UIAUDIO=transparency,on\r\n", CrusherProtocol.cmdStayAwareOn())
+        assertEquals("AT.UIAUDIO=anc,off\r\n", CrusherProtocol.cmdAncOff())
+        assertEquals("AT.UI=set,headset,upper.click2,media.play_pause\r\n", CrusherProtocol.cmdSetButton("upper.click2", "media.play_pause"))
+        assertEquals("upper.click" to "volume.up", CrusherProtocol.parseButtonMappingLine(".UI:used,headset,upper.click,volume.up"))
+
+        val hex = { b: ByteArray -> b.joinToString("") { "%02X".format(it) } }
+        assertEquals("055A05000009000002", hex(CrusherProtocol.raceSetEqPreset(2)))
+        assertEquals(3, CrusherProtocol.parseRaceEqPresetIndex(byteArrayOf(0x05, 0x5B, 0x07, 0x00, 0x01, 0x09, 0x00, 0x00, 0x00, 0x03, 0x08)))
+        assertEquals("055A0500822C100000", hex(CrusherProtocol.raceSetMultipoint(false)))
+        assertEquals("055A0500822C100001", hex(CrusherProtocol.raceSetMultipoint(true)))
+        assertEquals(true, CrusherProtocol.parseRaceMultipointEnabled(byteArrayOf(0x05, 0x5B, 0x06, 0x00, 0x83.toByte(), 0x2C, 0x00, 0x10, 0x00, 0x01)))
+        assertEquals("055A0600060E000A0100", hex(CrusherProtocol.raceSelectAncFilter(false)))
+        assertEquals("055A0600060E000A0900", hex(CrusherProtocol.raceSelectAncFilter(true)))
+        assertEquals("055A0600060E000F30F8", hex(CrusherProtocol.raceSetAncGainDb(-20f)))
+        assertEquals("055A0600060E000F0000", hex(CrusherProtocol.raceSetAncGainDb(0f)))
+    }
 }

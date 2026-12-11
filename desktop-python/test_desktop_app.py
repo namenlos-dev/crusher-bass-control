@@ -6,8 +6,15 @@ import unittest
 import numpy as np
 
 from bluetooth_manager import (
+    level_percent_to_anc_gain_db,
     matches_crusher_device,
     parse_crusher_level_percent,
+    parse_race_eq_index,
+    parse_race_multipoint,
+    race_select_anc_filter,
+    race_set_anc_gain_db,
+    race_set_eq,
+    race_set_multipoint,
     should_send_level,
 )
 from boost_engine import FrequencyBoostEngine
@@ -111,6 +118,22 @@ class TestDesktopCrusherApp(unittest.TestCase):
             strings = get_strings(lang)
             self.assertEqual(set(strings.keys()), base_keys, f"Key mismatch for {lang}")
             self.assertTrue(all(v.strip() for v in strings.values()))
+
+    def test_airoha_race_packets(self):
+        self.assertEqual(race_set_eq(1).hex().upper(), "055A05000009000001")
+        self.assertEqual(race_set_eq(4).hex().upper(), "055A05000009000004")
+        self.assertEqual(parse_race_eq_index(bytes.fromhex("055B070001090000000308")), 3)
+
+        self.assertEqual(race_set_multipoint(False).hex().upper(), "055A0500822C100000")
+        self.assertEqual(race_set_multipoint(True).hex().upper(), "055A0500822C100001")
+        self.assertTrue(parse_race_multipoint(bytes.fromhex("055B0600832C00100001")))
+        self.assertFalse(parse_race_multipoint(bytes.fromhex("055B0600832C00100000")))
+
+        self.assertEqual(race_select_anc_filter(False).hex().upper(), "055A0600060E000A0100")
+        self.assertEqual(race_select_anc_filter(True).hex().upper(), "055A0600060E000A0900")
+        self.assertEqual(race_set_anc_gain_db(0.0).hex().upper(), "055A0600060E000F0000")
+        self.assertEqual(race_set_anc_gain_db(-20.0).hex().upper(), "055A0600060E000F30F8")
+        self.assertAlmostEqual(level_percent_to_anc_gain_db(50), -10.0)
 
 
 if __name__ == "__main__":

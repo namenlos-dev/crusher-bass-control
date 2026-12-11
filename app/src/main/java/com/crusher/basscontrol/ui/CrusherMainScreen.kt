@@ -73,7 +73,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.crusher.basscontrol.bluetooth.AncMode
 import com.crusher.basscontrol.bluetooth.BluetoothConnectionState
+import com.crusher.basscontrol.bluetooth.DeviceEqPreset
+import com.crusher.basscontrol.bluetooth.HeadsetButton
+import com.crusher.basscontrol.bluetooth.HeadsetButtonAction
+import com.crusher.basscontrol.bluetooth.HeadsetSettingsState
 import com.crusher.basscontrol.data.AppLanguage
 import com.crusher.basscontrol.data.AutoBassProfile
 import com.crusher.basscontrol.data.BassControlMode
@@ -234,7 +239,20 @@ fun CrusherMainScreen(
             onReleaseChange = viewModel::onUpdateReleaseMs
         )
 
-        // 4. Native Skullcandy Channel-11 Voice Control + Full Command List
+        // 4. Headset Settings: ANC / Stay-Aware + Level, On-Device EQ, Multipoint & Button Mapping
+        HeadsetSettingsCard(
+            settings = state.headsetSettings,
+            isBluetoothConnected = state.connectionState is BluetoothConnectionState.Connected,
+            strings = strings,
+            onSelectAncMode = viewModel::onSelectAncMode,
+            onUpdateAncLevel = viewModel::onUpdateAncLevel,
+            onSelectDeviceEq = viewModel::onSelectDeviceEqPreset,
+            onToggleMultipoint = viewModel::onToggleMultipoint,
+            onQueryButtons = viewModel::onQueryButtonMappings,
+            onSetButtonMapping = viewModel::onSetButtonMapping
+        )
+
+        // 5. Native Skullcandy Channel-11 Voice Control + Full Command List
         VoiceControlCard(
             enabled = state.voiceControlEnabled,
             voiceState = state.voiceControlState,
@@ -914,6 +932,261 @@ private fun TuningSliderRow(
                 inactiveTrackColor = CrusherColors.Border
             )
         )
+    }
+}
+
+@Composable
+private fun HeadsetSettingsCard(
+    settings: HeadsetSettingsState,
+    isBluetoothConnected: Boolean,
+    strings: AppStrings,
+    onSelectAncMode: (AncMode) -> Unit,
+    onUpdateAncLevel: (AncMode, Int) -> Unit,
+    onSelectDeviceEq: (DeviceEqPreset) -> Unit,
+    onToggleMultipoint: (Boolean) -> Unit,
+    onQueryButtons: () -> Unit,
+    onSetButtonMapping: (HeadsetButton, HeadsetButtonAction) -> Unit
+) {
+    var showButtonMapping by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(CrusherColors.Surface)
+            .border(1.dp, CrusherColors.Border, RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = strings.headsetSettingsTitle,
+            style = MaterialTheme.typography.titleMedium
+        )
+
+        if (!isBluetoothConnected) {
+            Text(
+                text = strings.headsetConnectHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = CrusherColors.TextSecondary
+            )
+            return
+        }
+
+        // 1. ANC & Stay-Aware Mode + Level Slider
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = strings.ancSectionLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = CrusherColors.TextPrimary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AncMode.entries.forEach { mode ->
+                    val selected = settings.ancMode == mode
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectAncMode(mode) },
+                        label = { Text(mode.label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                        modifier = Modifier.weight(1f),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = CrusherColors.SurfaceElevated,
+                            labelColor = CrusherColors.TextSecondary,
+                            selectedContainerColor = if (mode == AncMode.STAY_AWARE) CrusherColors.AccentOrangeSoft else CrusherColors.AccentBlueSoft,
+                            selectedLabelColor = Color.White
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = CrusherColors.Border,
+                            selectedBorderColor = if (mode == AncMode.STAY_AWARE) CrusherColors.AccentOrange else CrusherColors.AccentBlue
+                        )
+                    )
+                }
+            }
+
+            if (settings.ancMode != AncMode.OFF) {
+                val isStayAware = settings.ancMode == AncMode.STAY_AWARE
+                val currentPct = if (isStayAware) settings.stayAwareLevelPercent else settings.ancLevelPercent
+                TuningSliderRow(
+                    label = if (isStayAware) strings.stayAwareLevelLabel else strings.ancLevelLabel,
+                    valueText = "$currentPct%",
+                    value = currentPct.toFloat(),
+                    valueRange = 0f..100f,
+                    accentColor = if (isStayAware) CrusherColors.AccentOrange else CrusherColors.AccentBlue,
+                    onValueChange = { v -> onUpdateAncLevel(settings.ancMode, v.roundToInt()) }
+                )
+            }
+        }
+
+        // 2. On-Device EQ Presets (Music / Bass Boost / Podcast / Custom)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = strings.deviceEqLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = CrusherColors.TextPrimary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                DeviceEqPreset.entries.forEach { preset ->
+                    val selected = settings.deviceEqPreset == preset
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectDeviceEq(preset) },
+                        label = {
+                            Text(
+                                text = preset.label,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = CrusherColors.SurfaceElevated,
+                            labelColor = CrusherColors.TextSecondary,
+                            selectedContainerColor = CrusherColors.AccentOrangeSoft,
+                            selectedLabelColor = Color.White
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = CrusherColors.Border,
+                            selectedBorderColor = CrusherColors.AccentOrange
+                        )
+                    )
+                }
+            }
+        }
+
+        // 3. Multipoint Pairing Toggle
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF06080C))
+                .border(1.dp, CrusherColors.Border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = strings.multipointLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = CrusherColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Switch(
+                checked = settings.multipointEnabled == true,
+                onCheckedChange = onToggleMultipoint,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.Black,
+                    checkedTrackColor = CrusherColors.AccentBlue,
+                    uncheckedThumbColor = CrusherColors.TextSecondary,
+                    uncheckedTrackColor = CrusherColors.SurfaceElevated
+                )
+            )
+        }
+
+        // 4. Button Mapping (Collapsible 12-Gesture Editor)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF06080C))
+                .border(1.dp, CrusherColors.Border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.buttonMappingLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = CrusherColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        showButtonMapping = !showButtonMapping
+                        if (showButtonMapping) onQueryButtons()
+                    }
+                ) {
+                    Text(
+                        text = if (showButtonMapping) strings.btnHide else strings.btnShow,
+                        fontSize = 12.sp,
+                        color = CrusherColors.AccentBlue
+                    )
+                }
+            }
+
+            if (showButtonMapping) {
+                HeadsetButton.entries.forEach { btn ->
+                    var menuOpen by remember(btn) { mutableStateOf(false) }
+                    val currentAction = settings.buttonMappings[btn] ?: HeadsetButtonAction.NO_ACTION
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = btn.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CrusherColors.TextSecondary,
+                            modifier = Modifier.weight(0.42f)
+                        )
+                        Box(modifier = Modifier.weight(0.58f), contentAlignment = Alignment.CenterEnd) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(CrusherColors.SurfaceElevated)
+                                    .border(1.dp, CrusherColors.Border, RoundedCornerShape(8.dp))
+                                    .clickable { menuOpen = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = currentAction.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CrusherColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                                containerColor = CrusherColors.Surface
+                            ) {
+                                HeadsetButtonAction.entries.forEach { act ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = act.label,
+                                                color = if (act == currentAction) CrusherColors.AccentOrange else CrusherColors.TextPrimary,
+                                                fontWeight = if (act == currentAction) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onSetButtonMapping(btn, act)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

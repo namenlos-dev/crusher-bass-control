@@ -47,6 +47,11 @@ flowchart LR
     - **Auto:** Automatically switches between `Soft`, `Kick`, and `Boost` per song with hysteresis and instant song-change reset.
 - **Physical Crusher Wheel Integration**
   - Tracks the headset's internal level baseline to detect wheel direction cleanly: adjusts threshold in Manual mode, or cycles profiles/modes (with TTS announcement), adjusts volume, or tunes auto-sensitivity in Auto modes.
+- **Headset Controls (RFCOMM Ch. 9 AT & Ch. 21 Airoha RACE)**
+  - **ANC & Stay-Aware (Talk-Through):** Switch between ANC, Stay-Aware, and Off, plus adjustable **ANC / Stay-Aware Level (`0–100 %`, `-20 dB..0 dB`)**.
+  - **On-Device EQ Presets:** Switch directly between **Music**, **Bass Boost**, **Podcast**, and **Custom** EQ on the headset.
+  - **Multipoint Pairing Toggle:** Enable or disable 2-device multipoint connection directly from the app.
+  - **12-Gesture Button Mapping:** Customize all 12 headset button actions (`Vol+`, `Mid`, `Vol-`, `Wheel 2×`).
 - **Multi-Language UI (`System Auto`, `Deutsch`, `English`, `Español`, `Français`)**
   - Instant in-app language switcher in both Android and Desktop apps (persisted in settings).
 - **Offline Voice Control (RFCOMM Channel 11 — Opus + Vosk)**
@@ -96,8 +101,9 @@ Documented via live Bluetooth HCI snooping (`btsnoop`):
 
 | Channel | Purpose | Commands / Format |
 | :--- | :--- | :--- |
-| **RFCOMM 9** | Haptic & Control (AT) | `AT.CRUSHER=on`, `AT.CRUSHER=level,<0..100>`, `AT.CRUSHER?`, `AT.UIVOICE=enable`, `AT.UIVOICE=start,spp` |
+| **RFCOMM 9** | Haptic, ANC & Buttons (AT) | `AT.CRUSHER=on/level,<0..100>`, `AT.UIAUDIO=anc,on/off \| transparency,on`, `AT.UI=used/set,headset,<btn>,<action>`, `AT.UIVOICE=...` |
 | **RFCOMM 11** | Headset Microphone Stream | 320-byte packets = 8 × 40-byte raw RFC 6716 Opus frames (`TOC 0xB8`, CELT WB, 16 kHz, Mono, 20 ms) |
+| **RFCOMM 21** | Airoha AB1568 RACE (Binary) | ANC/Stay-Aware Gain (`06 0E`), On-Device EQ Presets (`00 09` / `01 09`), Multipoint (`82 2C` / `83 2C`) |
 
 ---
 

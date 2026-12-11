@@ -62,7 +62,15 @@ data class AppStrings(
     val savePresetDialogTitle: String,
     val presetNameLabel: String,
     val presetNamePlaceholder: String,
-    val deletePresetDesc: String
+    val deletePresetDesc: String,
+    val headsetSettingsTitle: String,
+    val headsetConnectHint: String,
+    val ancSectionLabel: String,
+    val ancLevelLabel: String,
+    val stayAwareLevelLabel: String,
+    val deviceEqLabel: String,
+    val multipointLabel: String,
+    val buttonMappingLabel: String
 ) {
     fun wheelActionLabel(action: CrusherWheelAction): String = when (action) {
         CrusherWheelAction.CYCLE_AUTO_PROFILES -> wheelActionModes
@@ -147,7 +155,15 @@ data class AppStrings(
             savePresetDialogTitle = "Neues Preset speichern",
             presetNameLabel = "Preset-Name",
             presetNamePlaceholder = "z. B. Deep Techno",
-            deletePresetDesc = "Preset löschen"
+            deletePresetDesc = "Preset löschen",
+            headsetSettingsTitle = "Headset-Einstellungen",
+            headsetConnectHint = "Mit Crusher ANC 2 verbinden, um ANC, EQ, Multipoint & Tasten zu steuern",
+            ancSectionLabel = "ANC & Stay-Aware (Talk-Through)",
+            ancLevelLabel = "ANC-Stärke",
+            stayAwareLevelLabel = "Stay-Aware-Stärke",
+            deviceEqLabel = "Kopfhörer-EQ (On-Device)",
+            multipointLabel = "Multipoint-Verbindung (2 Geräte)",
+            buttonMappingLabel = "Tastenbelegung (12 Gesten)"
         )
 
         val EN = AppStrings(
@@ -208,7 +224,15 @@ data class AppStrings(
             savePresetDialogTitle = "Save New Preset",
             presetNameLabel = "Preset Name",
             presetNamePlaceholder = "e.g. Deep Techno",
-            deletePresetDesc = "Delete preset"
+            deletePresetDesc = "Delete preset",
+            headsetSettingsTitle = "Headset Settings",
+            headsetConnectHint = "Connect Crusher ANC 2 to control ANC, On-Device EQ, Multipoint & Buttons",
+            ancSectionLabel = "ANC & Stay-Aware (Talk-Through)",
+            ancLevelLabel = "ANC Level",
+            stayAwareLevelLabel = "Stay-Aware Level",
+            deviceEqLabel = "On-Device EQ",
+            multipointLabel = "Multipoint Pairing (2 Devices)",
+            buttonMappingLabel = "Button Mapping (12 Gestures)"
         )
 
         val ES = AppStrings(
@@ -269,7 +293,15 @@ data class AppStrings(
             savePresetDialogTitle = "Guardar Nuevo Preset",
             presetNameLabel = "Nombre del Preset",
             presetNamePlaceholder = "ej. Deep Techno",
-            deletePresetDesc = "Eliminar preset"
+            deletePresetDesc = "Eliminar preset",
+            headsetSettingsTitle = "Ajustes del Auricular",
+            headsetConnectHint = "Conecta Crusher ANC 2 para controlar ANC, EQ, Multipoint y Botones",
+            ancSectionLabel = "ANC y Stay-Aware (Talk-Through)",
+            ancLevelLabel = "Nivel ANC",
+            stayAwareLevelLabel = "Nivel Stay-Aware",
+            deviceEqLabel = "EQ del Auricular (On-Device)",
+            multipointLabel = "Conexión Multipoint (2 Dispositivos)",
+            buttonMappingLabel = "Asignación de Botones (12 Gestos)"
         )
 
         val FR = AppStrings(
@@ -330,7 +362,15 @@ data class AppStrings(
             savePresetDialogTitle = "Enregistrer un préréglage",
             presetNameLabel = "Nom du préréglage",
             presetNamePlaceholder = "ex. Deep Techno",
-            deletePresetDesc = "Supprimer le préréglage"
+            deletePresetDesc = "Supprimer le préréglage",
+            headsetSettingsTitle = "Paramètres du Casque",
+            headsetConnectHint = "Connectez le Crusher ANC 2 pour contrôler ANC, EQ, Multipoint & Boutons",
+            ancSectionLabel = "ANC & Stay-Aware (Transparence)",
+            ancLevelLabel = "Niveau ANC",
+            stayAwareLevelLabel = "Niveau Stay-Aware",
+            deviceEqLabel = "EQ du Casque (On-Device)",
+            multipointLabel = "Connexion Multipoint (2 Appareils)",
+            buttonMappingLabel = "Configuration des Boutons (12 Gestes)"
         )
     }
 }
