@@ -159,6 +159,15 @@ class TestDesktopCrusherApp(unittest.TestCase):
         self.assertEqual(len(rt_pkt), 231)  # 4-byte header + 0x00E3 (227) payload
         self.assertEqual(rt_pkt[:6].hex().upper(), "055AE300030E")
 
+        # Verify bit-for-bit match against real captured Skullcandy AB1568 44.1 kHz Band 1..4 coefficients
+        cap_gains = [9.989062, -5.368125, -2.688125, 1.7896874, 4.53]
+        cap_rt = race_set_custom_peq_realtime(cap_gains)
+        sr441 = cap_rt[15 : 15 + 106]
+        # Band 1 (12 kHz) = ff7f00ff 630a0030 081600c8 7c0c00f9 60340073
+        self.assertEqual(sr441[22:42].hex(), "ff7f00ff630a0030081600c87c0c00f960340073")
+        # Band 4 (250 Hz) = ff7f00ff e481008c 5f7c00e3 668300e4 5a7900b6
+        self.assertEqual(sr441[82:102].hex(), "ff7f00ffe481008c5f7c00e3668300e45a7900b6")
+
         # Parse real captured NVKey 0xEF00 response from Crusher ANC 2
         real_resp = bytes.fromhex(
             "055BBD00000AB9000000000000010270170000B0040000C11900005B000000"

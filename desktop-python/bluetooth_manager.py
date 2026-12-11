@@ -65,13 +65,14 @@ CUSTOM_EQ_FREQUENCIES_HZ: List[float] = [60.0, 250.0, 1000.0, 4000.0, 12000.0]
 CUSTOM_EQ_Q: float = 0.91
 
 
-def _pack_airoha_q31_swapped(val_int32: int) -> bytes:
-    """Packs a signed 32-bit fixed-point value into Airoha HiFi3 word-swapped (hi16, lo16) LE bytes."""
-    clamped = max(-0x80000000, min(0x7FFFFFFF, int(val_int32)))
-    u32 = clamped & 0xFFFFFFFF
-    hi16 = (u32 >> 16) & 0xFFFF
-    lo16 = u32 & 0xFFFF
-    return struct.pack("<HH", hi16, lo16)
+def _pack_airoha_24bit(val_int24: int) -> bytes:
+    """Packs a signed 24-bit fixed-point value into Airoha AB1568 HiFi3 format:
+    bytes [0..1] = high 16 bits (LE), byte [2] = 0x00 pad, byte [3] = low 8 bits."""
+    clamped = max(-0x800000, min(0x7FFFFF, int(round(val_int24))))
+    u24 = clamped & 0xFFFFFF
+    hi16 = (u24 >> 8) & 0xFFFF
+    lo8 = u24 & 0xFF
+    return struct.pack("<HBB", hi16, 0x00, lo8)
 
 
 def _compute_peq_rescale_db(gains_db: List[float]) -> float:
@@ -133,8 +134,12 @@ def race_save_custom_peq_ui(gains_db: List[float]) -> bytes:
 
 
 def _build_airoha_sr_biquad_block(gains_db: List[float], sample_rate_hz: float) -> bytes:
-    """Builds the 106-byte (0x0035 words) 5-band HiFi3 biquad coefficient block for one sample rate."""
-    # Hardware order observed in official Skullcandy AB1568 capture: [60, 12000, 4000, 1000, 250] Hz
+    """Builds the 106-byte (0x0035 words) 5-band HiFi3 biquad coefficient block for one sample rate.
+    Matches official Skullcandy/Airoha AB1568 encoding byte-for-byte:
+      - b0, b2, a2 in Q23 (1.0 -> 0x7FFFFF = ff 7f 00 ff)
+      - b1, a1 in Q22 ([-2, +2) -> 2^22 scale)
+      - Word 25 (output_gain) in Q20 (1.0 -> 0x100000 = 00 10 00 00)
+    """
     order = [0, 4, 3, 2, 1]
     rescale_db = _compute_peq_rescale_db(gains_db)
     rescale_lin = 10.0 ** (-rescale_db / 20.0)
@@ -156,23 +161,17 @@ def _build_airoha_sr_biquad_block(gains_db: List[float], sample_rate_hz: float) 
         a1 = -2.0 * cos_w0
         a2 = 1.0 - alpha / A
 
-        b0_norm = b0 / a0
-        prod_b0 *= b0_norm
+        prod_b0 *= (b0 / a0)
 
-        # Store b0-normalized biquad in Q30 (c / 2 in Q31 so |c| <= 2 fits in [-1, 1))
-        c_b0 = 1.0
-        c_b1 = (b1 / b0) / 2.0
-        c_b2 = (b2 / b0) / 2.0
-        c_a1 = (a1 / a0) / 2.0
-        c_a2 = (a2 / a0) / 2.0
+        out += _pack_airoha_24bit(1.0 * (1 << 23))
+        out += _pack_airoha_24bit((b1 / b0) * (1 << 22))
+        out += _pack_airoha_24bit((b2 / b0) * (1 << 23))
+        out += _pack_airoha_24bit((a1 / a0) * (1 << 22))
+        out += _pack_airoha_24bit((a2 / a0) * (1 << 23))
 
-        for coeff in (c_b0, c_b1, c_b2, c_a1, c_a2):
-            q31 = int(round(coeff * float(1 << 31)))
-            out += _pack_airoha_q31_swapped(q31)
-
-    # 4-byte global output gain scalar in Q28 (prevents clipping when bands are boosted)
-    total_gain = max(0.05, min(1.0, rescale_lin * prod_b0))
-    out += _pack_airoha_q31_swapped(int(round(total_gain * float(1 << 28))))
+    # 4-byte global output gain scalar in Q20 (1.0 = 0x100000)
+    total_gain = max(0.05, min(4.0, rescale_lin * prod_b0))
+    out += _pack_airoha_24bit(total_gain * (1 << 20))
     return bytes(out)
 
 

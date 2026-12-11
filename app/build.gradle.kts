@@ -12,8 +12,8 @@ android {
         applicationId = "com.crusher.basscontrol"
         minSdk = 31
         targetSdk = 35
-        versionCode = 11
-        versionName = "2.3.0"
+        versionCode = 12
+        versionName = "2.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

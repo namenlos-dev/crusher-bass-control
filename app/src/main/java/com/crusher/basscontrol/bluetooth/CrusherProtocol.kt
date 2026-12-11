@@ -153,15 +153,16 @@ object CrusherProtocol {
     val CUSTOM_EQ_FREQUENCIES_HZ = floatArrayOf(60f, 250f, 1000f, 4000f, 12000f)
     const val CUSTOM_EQ_Q = 0.91
 
-    private fun packAirohaQ31Swapped(valInt32: Long): ByteArray {
-        val clamped = valInt32.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
-        val hi16 = (clamped ushr 16) and 0xFFFF
-        val lo16 = clamped and 0xFFFF
+    private fun packAiroha24Bit(valInt24: Long): ByteArray {
+        val clamped = valInt24.coerceIn(-0x800000L, 0x7FFFFFL).toInt()
+        val u24 = clamped and 0xFFFFFF
+        val hi16 = (u24 ushr 8) and 0xFFFF
+        val lo8 = u24 and 0xFF
         return byteArrayOf(
             (hi16 and 0xFF).toByte(),
             ((hi16 ushr 8) and 0xFF).toByte(),
-            (lo16 and 0xFF).toByte(),
-            ((lo16 ushr 8) and 0xFF).toByte()
+            0x00,
+            lo8.toByte()
         )
     }
 
@@ -246,7 +247,9 @@ object CrusherProtocol {
         out.write(5)
         out.write(0)
         var prodB0 = 1.0
-        val scale31 = (1L shl 31).toDouble()
+        val q23 = (1L shl 23).toDouble()
+        val q22 = (1L shl 22).toDouble()
+        val q20 = (1L shl 20).toDouble()
         for (idx in order) {
             val f0 = CUSTOM_EQ_FREQUENCIES_HZ[idx].toDouble()
             val g = gainsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f).toDouble()
@@ -264,19 +267,14 @@ object CrusherProtocol {
 
             prodB0 *= (b0 / a0)
 
-            val coeffs = doubleArrayOf(
-                1.0,
-                (b1 / b0) / 2.0,
-                (b2 / b0) / 2.0,
-                (a1 / a0) / 2.0,
-                (a2 / a0) / 2.0
-            )
-            for (c in coeffs) {
-                out.write(packAirohaQ31Swapped((c * scale31).roundToLong()))
-            }
+            out.write(packAiroha24Bit((1.0 * q23).roundToLong()))
+            out.write(packAiroha24Bit(((b1 / b0) * q22).roundToLong()))
+            out.write(packAiroha24Bit(((b2 / b0) * q23).roundToLong()))
+            out.write(packAiroha24Bit(((a1 / a0) * q22).roundToLong()))
+            out.write(packAiroha24Bit(((a2 / a0) * q23).roundToLong()))
         }
-        val totalGain = (rescaleLin * prodB0).coerceIn(0.05, 1.0)
-        out.write(packAirohaQ31Swapped((totalGain * (1L shl 28).toDouble()).roundToLong()))
+        val totalGain = (rescaleLin * prodB0).coerceIn(0.05, 4.0)
+        out.write(packAiroha24Bit((totalGain * q20).roundToLong()))
         return out.toByteArray()
     }
 
