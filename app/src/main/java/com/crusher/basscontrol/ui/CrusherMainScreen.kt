@@ -291,7 +291,16 @@ fun CrusherMainScreen(
             onReleaseChange = viewModel::onUpdateReleaseMs
         )
 
-        // 4. Headset Settings: ANC / Stay-Aware + Level, On-Device EQ, Multipoint & Button Mapping
+        // 4. Extras: DSP Bass Boost & 3D Sound (Android Virtualizer)
+        ExtrasCard(
+            dspBassBoost = state.config.dspBassBoost,
+            spatial3dEnabled = state.config.spatial3dEnabled,
+            strings = strings,
+            onToggleDspBassBoost = viewModel::onToggleDspBassBoost,
+            onToggleSpatial3d = viewModel::onToggleSpatial3d
+        )
+
+        // 5. Headset Settings: ANC / Stay-Aware + Level, On-Device EQ, Multipoint & Button Mapping
         HeadsetSettingsCard(
             settings = state.headsetSettings,
             isBluetoothConnected = state.connectionState is BluetoothConnectionState.Connected,
@@ -1005,6 +1014,107 @@ private fun TuningSliderRow(
                 inactiveTrackColor = CrusherColors.Border
             )
         )
+    }
+}
+
+@Composable
+private fun ExtrasCard(
+    dspBassBoost: Boolean,
+    spatial3dEnabled: Boolean,
+    strings: AppStrings,
+    onToggleDspBassBoost: (Boolean) -> Unit,
+    onToggleSpatial3d: (Boolean) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(CrusherColors.Surface)
+            .border(1.dp, CrusherColors.Border, RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = strings.extrasTitle,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.5.sp,
+            color = CrusherColors.TextMuted
+        )
+
+        // DSP Bass Boost
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CrusherColors.SurfaceElevated)
+                .border(1.dp, CrusherColors.Border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(
+                    text = strings.dspBassBoostTitle,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CrusherColors.TextPrimary
+                )
+                Text(
+                    text = strings.dspBassBoostDesc,
+                    fontSize = 11.sp,
+                    color = CrusherColors.TextSecondary,
+                    lineHeight = 14.sp
+                )
+            }
+            Switch(
+                checked = dspBassBoost,
+                onCheckedChange = onToggleDspBassBoost,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = CrusherColors.Background,
+                    checkedTrackColor = CrusherColors.TextPrimary,
+                    uncheckedThumbColor = CrusherColors.TextSecondary,
+                    uncheckedTrackColor = CrusherColors.Background
+                )
+            )
+        }
+
+        // 3D Sound
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CrusherColors.SurfaceElevated)
+                .border(1.dp, CrusherColors.Border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(
+                    text = strings.spatial3dTitle,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CrusherColors.TextPrimary
+                )
+                Text(
+                    text = strings.spatial3dDesc,
+                    fontSize = 11.sp,
+                    color = CrusherColors.TextSecondary,
+                    lineHeight = 14.sp
+                )
+            }
+            Switch(
+                checked = spatial3dEnabled,
+                onCheckedChange = onToggleSpatial3d,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = CrusherColors.Background,
+                    checkedTrackColor = CrusherColors.TextPrimary,
+                    uncheckedThumbColor = CrusherColors.TextSecondary,
+                    uncheckedTrackColor = CrusherColors.Background
+                )
+            )
+        }
     }
 }
 

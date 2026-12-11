@@ -826,9 +826,15 @@ class FrequencyBoostEngine(
         }
 
         val meanActive = if (activeBinCount > 0) weightedEnergySum / activeBinCount else 0f
-        val rawTarget = (maxWeightedLevel * 0.85f + meanActive * 0.15f).coerceIn(0f, 100f)
+        val dspScale = if (currentConfig.dspBassBoost) 1.15f else 1f
+        val finalReleaseMs = if (currentConfig.spatial3dEnabled) {
+            (effectiveReleaseMs * 1.22f).coerceAtMost(BassEngineConfig.MAX_RELEASE_MS)
+        } else {
+            effectiveReleaseMs
+        }
+        val rawTarget = ((maxWeightedLevel * 0.85f + meanActive * 0.15f) * dspScale).coerceIn(0f, 100f)
 
-        val smoothed = applyEnvelope(rawTarget, timestampMs, effectiveAttackMs, effectiveReleaseMs)
+        val smoothed = applyEnvelope(rawTarget, timestampMs, effectiveAttackMs, finalReleaseMs)
         val outputInt = smoothed.roundToInt().coerceIn(0, 100)
 
         return EngineAnalysisFrame(

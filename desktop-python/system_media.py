@@ -221,17 +221,18 @@ class DesktopTtsSpeaker:
 
     def _worker(self) -> None:
         engine = None
-        try:
-            import pyttsx3  # type: ignore
+        if sys.platform != "darwin":
+            try:
+                import pyttsx3  # type: ignore
 
-            engine = pyttsx3.init()
-            engine.setProperty("rate", 175)
-            for voice in engine.getProperty("voices") or []:
-                if "de" in str(getattr(voice, "id", "")).lower() or "german" in str(getattr(voice, "name", "")).lower():
-                    engine.setProperty("voice", voice.id)
-                    break
-        except Exception:
-            engine = None
+                engine = pyttsx3.init()
+                engine.setProperty("rate", 175)
+                for voice in engine.getProperty("voices") or []:
+                    if "de" in str(getattr(voice, "id", "")).lower() or "german" in str(getattr(voice, "name", "")).lower():
+                        engine.setProperty("voice", voice.id)
+                        break
+            except Exception:
+                engine = None
 
         while True:
             text = self._queue.get()

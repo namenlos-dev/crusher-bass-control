@@ -96,6 +96,12 @@ class CrusherServiceController(context: Context) {
 
     fun updateEngineConfig(config: BassEngineConfig) {
         boostEngine.updateConfig(config)
+        if (_isServiceRunning.value) {
+            val intent = Intent(appContext, CrusherForegroundService::class.java).apply {
+                action = CrusherForegroundService.ACTION_SYNC_SPATIAL_3D
+            }
+            appContext.startService(intent)
+        }
     }
 
     /**

@@ -88,6 +88,10 @@ class BassEngineConfig:
     wheel_control_enabled: bool = False
     wheel_action: CrusherWheelAction = CrusherWheelAction.AUTO_SENSITIVITY
     language: AppLanguage = AppLanguage.SYSTEM
+    dsp_bass_boost: bool = False
+    spatial_3d_enabled: bool = False
+    start_at_launch: bool = False
+    start_minimized: bool = False
     threshold_db: float = -32.0  # Master offset / average threshold (-55..0 dB)
     auto_threshold_sensitivity: float = 0.45
     attack_ms: float = 25.0
@@ -111,6 +115,10 @@ class BassEngineConfig:
             "wheel_control_enabled": self.wheel_control_enabled,
             "wheel_action": self.wheel_action.name,
             "language": self.language.name,
+            "dsp_bass_boost": self.dsp_bass_boost,
+            "spatial_3d_enabled": self.spatial_3d_enabled,
+            "start_at_launch": self.start_at_launch,
+            "start_minimized": self.start_minimized,
             "threshold_db": self.threshold_db,
             "auto_threshold_sensitivity": self.auto_threshold_sensitivity,
             "attack_ms": self.attack_ms,
@@ -170,6 +178,10 @@ class BassEngineConfig:
             wheel_control_enabled=bool(data.get("wheel_control_enabled", False)),
             wheel_action=wheel,
             language=language,
+            dsp_bass_boost=bool(data.get("dsp_bass_boost", False)),
+            spatial_3d_enabled=bool(data.get("spatial_3d_enabled", False)),
+            start_at_launch=bool(data.get("start_at_launch", False)),
+            start_minimized=bool(data.get("start_minimized", False)),
             threshold_db=base_thr,
             auto_threshold_sensitivity=float(data.get("auto_threshold_sensitivity", 0.45)),
             attack_ms=float(data.get("attack_ms", 25.0)),

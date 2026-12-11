@@ -212,8 +212,43 @@ def _discover_macos_crusher_devices() -> List[PairedBluetoothDevice]:
     return devices
 
 
+_MACOS_RFCOMM_DELEGATE_CLS = None
+
+
+def _get_macos_rfcomm_delegate_cls():
+    """Creates and caches the Objective-C IOBluetoothRFCOMMChannelDelegate class once
+    so opening multiple RFCOMM channels (Ch. 9, 11, 21) never collides in PyObjC."""
+    global _MACOS_RFCOMM_DELEGATE_CLS
+    if _MACOS_RFCOMM_DELEGATE_CLS is not None:
+        return _MACOS_RFCOMM_DELEGATE_CLS
+    import objc  # type: ignore
+    from Foundation import NSObject  # type: ignore
+
+    class _CrusherRFCOMMDelegate(NSObject):
+        @objc.typedSelector(b"v@:@^vQ")
+        def rfcommChannelData_data_length_(self, rfcommChannel, dataPointer, dataLength):
+            try:
+                q = getattr(self, "_rx_queue", None)
+                if q is not None and dataLength > 0 and dataPointer is not None:
+                    if isinstance(dataPointer, (bytes, bytearray)):
+                        chunk = bytes(dataPointer[:dataLength])
+                    else:
+                        chunk = bytes(memoryview(dataPointer)[:dataLength])
+                    q.put_nowait(chunk)
+            except Exception as exc:
+                logger.debug("macOS IOBluetooth data callback error: %s", exc)
+
+        def rfcommChannelClosed_(self, rfcommChannel):
+            q = getattr(self, "_rx_queue", None)
+            if q is not None:
+                q.put_nowait(None)
+
+    _MACOS_RFCOMM_DELEGATE_CLS = _CrusherRFCOMMDelegate
+    return _MACOS_RFCOMM_DELEGATE_CLS
+
+
 class _MacOSIOBluetoothSocket:
-    """Socket-compatible wrapper around Apple's IOBluetoothRFCOMMChannel (Channel 9 & 11)."""
+    """Socket-compatible wrapper around Apple's IOBluetoothRFCOMMChannel (Channel 9, 11 & 21)."""
 
     def __init__(self, mac_address: str, channel_id: int, connect_timeout_s: float = 6.0) -> None:
         self._mac = mac_address
@@ -250,28 +285,11 @@ class _MacOSIOBluetoothSocket:
         channel = None
         try:
             import IOBluetooth  # type: ignore
-            import objc  # type: ignore
-            from Foundation import NSDate, NSObject, NSRunLoop  # type: ignore
+            from Foundation import NSDate, NSRunLoop  # type: ignore
 
-            rx_queue = self._rx_queue
-
-            class _Delegate(NSObject):
-                @objc.typedSelector(b"v@:@^vQ")
-                def rfcommChannelData_data_length_(self, rfcommChannel, dataPointer, dataLength):
-                    try:
-                        if dataLength > 0 and dataPointer is not None:
-                            if isinstance(dataPointer, (bytes, bytearray)):
-                                chunk = bytes(dataPointer[:dataLength])
-                            else:
-                                chunk = bytes(memoryview(dataPointer)[:dataLength])
-                            rx_queue.put_nowait(chunk)
-                    except Exception as exc:
-                        logger.debug("macOS IOBluetooth data callback error: %s", exc)
-
-                def rfcommChannelClosed_(self, rfcommChannel):
-                    rx_queue.put_nowait(None)
-
-            delegate = _Delegate.alloc().init()
+            delegate_cls = _get_macos_rfcomm_delegate_cls()
+            delegate = delegate_cls.alloc().init()
+            delegate._rx_queue = self._rx_queue
             addr_dashed = self._mac.replace(":", "-").lower()
             device = IOBluetooth.IOBluetoothDevice.deviceWithAddressString_(addr_dashed)
             if device is None:

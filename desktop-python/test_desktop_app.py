@@ -1,10 +1,20 @@
 """Unit tests for the Python Desktop Crusher Bass Control engine, protocol, and voice parser."""
 
 import math
+import plistlib
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 
+from autostart import (
+    build_linux_desktop_entry,
+    build_macos_launch_agent_plist,
+    build_windows_run_command,
+    is_autostart_enabled,
+    set_autostart,
+)
 from bluetooth_manager import (
     level_percent_to_anc_gain_db,
     matches_crusher_device,
@@ -20,6 +30,7 @@ from bluetooth_manager import (
 from boost_engine import FrequencyBoostEngine
 from i18n import get_strings
 from models import AppLanguage, AutoBassProfile, BassControlMode, BassEngineConfig
+from spatial_audio import DesktopSpatialAudioController
 from voice_control import VoiceCommandParser
 
 
@@ -134,6 +145,78 @@ class TestDesktopCrusherApp(unittest.TestCase):
         self.assertEqual(race_set_anc_gain_db(0.0).hex().upper(), "055A0600060E000F0000")
         self.assertEqual(race_set_anc_gain_db(-20.0).hex().upper(), "055A0600060E000F30F8")
         self.assertAlmostEqual(level_percent_to_anc_gain_db(50), -10.0)
+
+    def test_autostart_cross_platform(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            app_dir = base / "app"
+            app_dir.mkdir()
+            (app_dir / "main.py").write_text("# dummy", encoding="utf-8")
+            (app_dir / "launch_windows_silent.vbs").write_text("' dummy", encoding="utf-8")
+            (app_dir / "launch_linux.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+
+            # Windows command string
+            win_cmd = build_windows_run_command(app_dir, minimized=True)
+            self.assertIn("launch_windows_silent.vbs", win_cmd)
+            self.assertIn("--minimized", win_cmd)
+
+            # Linux XDG autostart lifecycle
+            xdg = base / "xdg_config"
+            self.assertFalse(is_autostart_enabled(platform="linux", xdg_config_home=xdg))
+            self.assertTrue(set_autostart(True, minimized=True, app_dir=app_dir, platform="linux", xdg_config_home=xdg))
+            self.assertTrue(is_autostart_enabled(platform="linux", xdg_config_home=xdg))
+            entry = build_linux_desktop_entry(app_dir, minimized=True)
+            self.assertIn("--minimized", entry)
+            self.assertIn("X-GNOME-Autostart-enabled=true", entry)
+            self.assertTrue(set_autostart(False, app_dir=app_dir, platform="linux", xdg_config_home=xdg))
+            self.assertFalse(is_autostart_enabled(platform="linux", xdg_config_home=xdg))
+
+            # macOS LaunchAgent plist lifecycle
+            home = base / "mac_home"
+            self.assertFalse(is_autostart_enabled(platform="darwin", home_dir=home))
+            self.assertTrue(set_autostart(True, minimized=True, app_dir=app_dir, platform="darwin", home_dir=home))
+            self.assertTrue(is_autostart_enabled(platform="darwin", home_dir=home))
+            parsed = plistlib.loads(build_macos_launch_agent_plist(app_dir, minimized=True))
+            self.assertEqual(parsed["Label"], "com.crusher.basscontrol")
+            self.assertTrue(parsed["RunAtLoad"])
+            self.assertIn("--minimized", parsed["ProgramArguments"])
+            self.assertTrue(set_autostart(False, app_dir=app_dir, platform="darwin", home_dir=home))
+            self.assertFalse(is_autostart_enabled(platform="darwin", home_dir=home))
+
+    def test_dsp_bass_boost_and_3d_sound(self):
+        sr = 48_000
+        t = np.arange(2048, dtype=np.float32) / sr
+        sine_45 = (0.35 * np.sin(2.0 * math.pi * 45.0 * t)).astype(np.float32)
+
+        base_cfg = BassEngineConfig(control_mode=BassControlMode.MANUAL, threshold_db=-40.0, dsp_bass_boost=False)
+        boost_cfg = BassEngineConfig(control_mode=BassControlMode.MANUAL, threshold_db=-40.0, dsp_bass_boost=True)
+
+        f_base = FrequencyBoostEngine(base_cfg).process_pcm(sine_45, sr, 100.0)
+        f_boost = FrequencyBoostEngine(boost_cfg).process_pcm(sine_45, sr, 100.0)
+        self.assertGreaterEqual(f_boost.raw_target_level, f_base.raw_target_level)
+
+        # Round-trip persistence of new fields
+        roundtrip = BassEngineConfig.from_dict(
+            BassEngineConfig(
+                dsp_bass_boost=True,
+                spatial_3d_enabled=True,
+                start_at_launch=True,
+                start_minimized=True,
+            ).to_dict()
+        )
+        self.assertTrue(roundtrip.dsp_bass_boost)
+        self.assertTrue(roundtrip.spatial_3d_enabled)
+        self.assertTrue(roundtrip.start_at_launch)
+        self.assertTrue(roundtrip.start_minimized)
+
+        # Spatial controller safely toggles on all OS profiles
+        for plat in ("win32", "darwin", "linux"):
+            ctrl = DesktopSpatialAudioController(platform=plat)
+            st_on = ctrl.set_enabled(True)
+            self.assertTrue(st_on.enabled)
+            st_off = ctrl.set_enabled(False)
+            self.assertFalse(st_off.enabled)
+            ctrl.cleanup()
 
 
 if __name__ == "__main__":

@@ -583,6 +583,12 @@ class FrequencyBoostEngine:
                 eff_attack = min(eff_attack, 14.0)
                 eff_release = min(eff_release, 130.0)
 
+            # 3D Sound spatial bloom: subtly widens haptic release tail for out-of-head immersion
+            if cfg.spatial_3d_enabled:
+                eff_release = min(MAX_RELEASE_MS, eff_release * 1.22)
+
+            dsp_scale = 1.15 if cfg.dsp_bass_boost else 1.0
+
             display_bins: List[SpectrumBin] = []
             max_weighted = 0.0
             weighted_sum = 0.0
@@ -619,7 +625,7 @@ class FrequencyBoostEngine:
                 )
 
             mean_active = (weighted_sum / active_count) if active_count > 0 else 0.0
-            raw_target = max(0.0, min(100.0, max_weighted * 0.85 + mean_active * 0.15))
+            raw_target = max(0.0, min(100.0, (max_weighted * 0.85 + mean_active * 0.15) * dsp_scale))
 
             smoothed = self._apply_envelope(raw_target, timestamp_ms, eff_attack, eff_release)
             return EngineAnalysisFrame(

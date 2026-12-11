@@ -68,6 +68,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _config = MutableStateFlow(BassEngineConfig())
     private val _activePresetId = MutableStateFlow<String?>(null)
+    private var prevEqBeforeDsp: DeviceEqPreset = DeviceEqPreset.MUSIC
     private var persistJob: Job? = null
 
     init {
@@ -266,7 +267,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onSelectAncMode(mode: AncMode) = controller.setAncMode(mode)
     fun onUpdateAncLevel(mode: AncMode, percent: Int) = controller.setAncLevel(mode, percent)
-    fun onSelectDeviceEqPreset(preset: DeviceEqPreset) = controller.setDeviceEqPreset(preset)
+    fun onSelectDeviceEqPreset(preset: DeviceEqPreset) {
+        if (preset != DeviceEqPreset.BASS_BOOST) {
+            prevEqBeforeDsp = preset
+        }
+        controller.setDeviceEqPreset(preset)
+        val wantDsp = preset == DeviceEqPreset.BASS_BOOST
+        if (_config.value.dspBassBoost != wantDsp) {
+            applyConfigUpdate(_config.value.copy(dspBassBoost = wantDsp), presetId = _activePresetId.value)
+        }
+    }
+
+    fun onToggleDspBassBoost(enabled: Boolean) {
+        val current = _config.value
+        if (enabled) {
+            val curEq = controller.headsetSettings.value.deviceEqPreset
+            if (curEq != DeviceEqPreset.BASS_BOOST) {
+                prevEqBeforeDsp = curEq
+            }
+            controller.setDeviceEqPreset(DeviceEqPreset.BASS_BOOST)
+        } else {
+            val restore = if (prevEqBeforeDsp == DeviceEqPreset.BASS_BOOST) DeviceEqPreset.MUSIC else prevEqBeforeDsp
+            controller.setDeviceEqPreset(restore)
+        }
+        applyConfigUpdate(current.copy(dspBassBoost = enabled), presetId = _activePresetId.value)
+    }
+
+    fun onToggleSpatial3d(enabled: Boolean) {
+        val current = _config.value
+        if (current.spatial3dEnabled == enabled) return
+        applyConfigUpdate(current.copy(spatial3dEnabled = enabled), presetId = _activePresetId.value)
+    }
     fun onToggleMultipoint(enabled: Boolean) = controller.setMultipointEnabled(enabled)
     fun onQueryButtonMappings() = controller.queryButtonMappings()
     fun onSetButtonMapping(button: HeadsetButton, action: HeadsetButtonAction) =
@@ -358,7 +389,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         applyConfigUpdate(
             preset.config.copy(
                 language = _config.value.language,
-                wheelControlEnabled = _config.value.wheelControlEnabled
+                wheelControlEnabled = _config.value.wheelControlEnabled,
+                dspBassBoost = _config.value.dspBassBoost,
+                spatial3dEnabled = _config.value.spatial3dEnabled
             ),
             presetId = preset.id
         )

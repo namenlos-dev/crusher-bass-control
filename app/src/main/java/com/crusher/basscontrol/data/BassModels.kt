@@ -72,6 +72,8 @@ data class BassEngineConfig(
     val wheelControlEnabled: Boolean = false,
     val wheelAction: CrusherWheelAction = CrusherWheelAction.AUTO_SENSITIVITY,
     val language: AppLanguage = AppLanguage.SYSTEM,
+    val dspBassBoost: Boolean = false,
+    val spatial3dEnabled: Boolean = false,
     val thresholdDb: Float = -32f,               // Master offset / average: -55 dB .. 0 dB
     val autoThresholdSensitivity: Float = 0.45f, // 0f (more bass triggers) .. 1f (only hardest peaks)
     val attackMs: Float = 25f,                   // 5 ms .. 300 ms

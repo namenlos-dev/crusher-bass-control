@@ -70,7 +70,12 @@ data class AppStrings(
     val stayAwareLevelLabel: String,
     val deviceEqLabel: String,
     val multipointLabel: String,
-    val buttonMappingLabel: String
+    val buttonMappingLabel: String,
+    val extrasTitle: String,
+    val dspBassBoostTitle: String,
+    val dspBassBoostDesc: String,
+    val spatial3dTitle: String,
+    val spatial3dDesc: String
 ) {
     fun wheelActionLabel(action: CrusherWheelAction): String = when (action) {
         CrusherWheelAction.CYCLE_AUTO_PROFILES -> wheelActionModes
@@ -163,7 +168,12 @@ data class AppStrings(
             stayAwareLevelLabel = "Stay-Aware-Stärke",
             deviceEqLabel = "Kopfhörer-EQ (On-Device)",
             multipointLabel = "Multipoint-Verbindung (2 Geräte)",
-            buttonMappingLabel = "Tastenbelegung (12 Gesten)"
+            buttonMappingLabel = "Tastenbelegung (12 Gesten)",
+            extrasTitle = "EXTRAS",
+            dspBassBoostTitle = "DSP Bass Boost",
+            dspBassBoostDesc = "Digitaler Bass-Lift im Headset-Chip, separat vom Haptik-Regler.",
+            spatial3dTitle = "3D Sound",
+            spatial3dDesc = "Breiteres Stereobild & räumlicher Klang (Android Virtualizer)."
         )
 
         val EN = AppStrings(
@@ -232,7 +242,12 @@ data class AppStrings(
             stayAwareLevelLabel = "Stay-Aware Level",
             deviceEqLabel = "On-Device EQ",
             multipointLabel = "Multipoint Pairing (2 Devices)",
-            buttonMappingLabel = "Button Mapping (12 Gestures)"
+            buttonMappingLabel = "Button Mapping (12 Gestures)",
+            extrasTitle = "EXTRAS",
+            dspBassBoostTitle = "DSP Bass Boost",
+            dspBassBoostDesc = "Digital lift in the headset chip, separate from the Sensory Bass slider.",
+            spatial3dTitle = "3D Sound",
+            spatial3dDesc = "Wider stereo image, more out-of-head (Android Virtualizer)."
         )
 
         val ES = AppStrings(
@@ -301,7 +316,12 @@ data class AppStrings(
             stayAwareLevelLabel = "Nivel Stay-Aware",
             deviceEqLabel = "EQ del Auricular (On-Device)",
             multipointLabel = "Conexión Multipoint (2 Dispositivos)",
-            buttonMappingLabel = "Asignación de Botones (12 Gestos)"
+            buttonMappingLabel = "Asignación de Botones (12 Gestos)",
+            extrasTitle = "EXTRAS",
+            dspBassBoostTitle = "DSP Bass Boost",
+            dspBassBoostDesc = "Realce digital de graves en el chip del auricular, aparte del deslizador háptico.",
+            spatial3dTitle = "Sonido 3D",
+            spatial3dDesc = "Imagen estéreo más amplia y envolvente (Android Virtualizer)."
         )
 
         val FR = AppStrings(
@@ -370,7 +390,12 @@ data class AppStrings(
             stayAwareLevelLabel = "Niveau Stay-Aware",
             deviceEqLabel = "EQ du Casque (On-Device)",
             multipointLabel = "Connexion Multipoint (2 Appareils)",
-            buttonMappingLabel = "Configuration des Boutons (12 Gestes)"
+            buttonMappingLabel = "Configuration des Boutons (12 Gestes)",
+            extrasTitle = "EXTRAS",
+            dspBassBoostTitle = "DSP Bass Boost",
+            dspBassBoostDesc = "Amplification numérique des basses dans la puce du casque, séparée du curseur haptique.",
+            spatial3dTitle = "Son 3D",
+            spatial3dDesc = "Image stéréo élargie et plus immersive (Android Virtualizer)."
         )
     }
 }

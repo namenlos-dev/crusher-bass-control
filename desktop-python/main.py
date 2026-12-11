@@ -8,6 +8,7 @@ import threading
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import Qt, QTimer, Signal, QObject
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -18,15 +19,19 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QProgressBar,
     QPushButton,
     QScrollArea,
     QSlider,
+    QStyle,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 
 from audio_capture import SystemAudioCapture
+from autostart import is_autostart_enabled, set_autostart
 from bluetooth_manager import (
     CrusherBluetoothManager,
     DEVICE_EQ_PRESETS,
@@ -36,6 +41,7 @@ from bluetooth_manager import (
 )
 from boost_engine import EngineAnalysisFrame, FrequencyBoostEngine
 from i18n import get_strings
+from spatial_audio import DesktopSpatialAudioController
 from models import (
     AppLanguage,
     AutoBassProfile,
@@ -255,7 +261,17 @@ class CrusherDesktopWindow(QMainWindow):
         self.anc_level_pct: int = 100
         self.stay_aware_level_pct: int = 100
         self.device_eq_idx: int = 1
+        self._prev_eq_before_dsp: int = 1
         self.multipoint_enabled: bool = True
+        self.spatial_audio = DesktopSpatialAudioController()
+        self.spatial_backend_label: str = ""
+        self._force_quit: bool = False
+        self.tray_icon: Optional[QSystemTrayIcon] = None
+
+        # Reflect real OS autostart registration state on launch
+        os_autostart = is_autostart_enabled()
+        if os_autostart != self.config.start_at_launch:
+            self.config.start_at_launch = os_autostart
 
         self.signals = AppSignals()
         self.signals.bt_state.connect(self._on_bt_state)
@@ -285,7 +301,11 @@ class CrusherDesktopWindow(QMainWindow):
         self.voice_engine: Optional[SkullVoiceEngine] = None
 
         self._build_ui()
+        self._setup_tray()
         self._apply_language()
+        if self.config.spatial_3d_enabled:
+            st = self.spatial_audio.set_enabled(True)
+            self.spatial_backend_label = st.backend
         self._refresh_all_controls()
 
         # Start system audio loopback immediately so the live spectrum works right away
@@ -370,11 +390,13 @@ class CrusherDesktopWindow(QMainWindow):
         center_wrap.setLayout(center_col)
         center_wrap.setMinimumWidth(480)
 
-        # Right Column: Headset Settings (ANC, EQ, Multipoint, Buttons) + Voice Control
+        # Right Column: Extras (DSP Bass Boost, 3D Sound) + Headset Settings + Voice + App
         right_col = QVBoxLayout()
         right_col.setSpacing(14)
+        right_col.addWidget(self._build_extras_card())
         right_col.addWidget(self._build_headset_settings_card())
         right_col.addWidget(self._build_voice_card())
+        right_col.addWidget(self._build_app_card())
         right_col.addStretch(1)
         right_wrap = QWidget()
         right_wrap.setLayout(right_col)
@@ -703,6 +725,157 @@ class CrusherDesktopWindow(QMainWindow):
 
         return card
 
+    def _build_extras_card(self) -> QFrame:
+        card = self._card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        self.extras_title_lbl = QLabel("EXTRAS")
+        self.extras_title_lbl.setObjectName("SectionTitle")
+        lay.addWidget(self.extras_title_lbl)
+
+        # 1. DSP Bass Boost
+        dsp_box = QFrame()
+        dsp_box.setObjectName("InnerBox")
+        dsp_row = QHBoxLayout(dsp_box)
+        dsp_row.setContentsMargins(12, 10, 12, 10)
+        dsp_row.setSpacing(10)
+        dsp_text = QVBoxLayout()
+        dsp_text.setSpacing(2)
+        self.dsp_boost_title_lbl = QLabel("DSP Bass Boost")
+        self.dsp_boost_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        self.dsp_boost_desc_lbl = QLabel("Digital lift in the headset chip, separate from the Sensory Bass slider.")
+        self.dsp_boost_desc_lbl.setObjectName("Muted")
+        self.dsp_boost_desc_lbl.setWordWrap(True)
+        dsp_text.addWidget(self.dsp_boost_title_lbl)
+        dsp_text.addWidget(self.dsp_boost_desc_lbl)
+        dsp_row.addLayout(dsp_text, 1)
+        self.dsp_boost_btn = QPushButton("Off")
+        self.dsp_boost_btn.setObjectName("Chip")
+        self.dsp_boost_btn.setFixedWidth(64)
+        self.dsp_boost_btn.clicked.connect(self._on_dsp_bass_boost_toggle)
+        dsp_row.addWidget(self.dsp_boost_btn)
+        lay.addWidget(dsp_box)
+
+        # 2. 3D Sound
+        s3d_box = QFrame()
+        s3d_box.setObjectName("InnerBox")
+        s3d_row = QHBoxLayout(s3d_box)
+        s3d_row.setContentsMargins(12, 10, 12, 10)
+        s3d_row.setSpacing(10)
+        s3d_text = QVBoxLayout()
+        s3d_text.setSpacing(2)
+        self.spatial_3d_title_lbl = QLabel("3D Sound")
+        self.spatial_3d_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        self.spatial_3d_desc_lbl = QLabel("Wider stereo image, more out-of-head.")
+        self.spatial_3d_desc_lbl.setObjectName("Muted")
+        self.spatial_3d_desc_lbl.setWordWrap(True)
+        s3d_text.addWidget(self.spatial_3d_title_lbl)
+        s3d_text.addWidget(self.spatial_3d_desc_lbl)
+        s3d_row.addLayout(s3d_text, 1)
+        self.spatial_3d_btn = QPushButton("Off")
+        self.spatial_3d_btn.setObjectName("Chip")
+        self.spatial_3d_btn.setFixedWidth(64)
+        self.spatial_3d_btn.clicked.connect(self._on_spatial_3d_toggle)
+        s3d_row.addWidget(self.spatial_3d_btn)
+        lay.addWidget(s3d_box)
+
+        return card
+
+    def _build_app_card(self) -> QFrame:
+        card = self._card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        self.app_card_title_lbl = QLabel("APP")
+        self.app_card_title_lbl.setObjectName("SectionTitle")
+        lay.addWidget(self.app_card_title_lbl)
+
+        # 1. Start at Launch
+        launch_box = QFrame()
+        launch_box.setObjectName("InnerBox")
+        l_row = QHBoxLayout(launch_box)
+        l_row.setContentsMargins(12, 10, 12, 10)
+        l_row.setSpacing(10)
+        l_text = QVBoxLayout()
+        l_text.setSpacing(2)
+        self.start_launch_title_lbl = QLabel("Start at Launch")
+        self.start_launch_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        self.start_launch_desc_lbl = QLabel("Launches automatically when you sign in.")
+        self.start_launch_desc_lbl.setObjectName("Muted")
+        self.start_launch_desc_lbl.setWordWrap(True)
+        l_text.addWidget(self.start_launch_title_lbl)
+        l_text.addWidget(self.start_launch_desc_lbl)
+        l_row.addLayout(l_text, 1)
+        self.start_launch_btn = QPushButton("Off")
+        self.start_launch_btn.setObjectName("Chip")
+        self.start_launch_btn.setFixedWidth(64)
+        self.start_launch_btn.clicked.connect(self._on_start_at_launch_toggle)
+        l_row.addWidget(self.start_launch_btn)
+        lay.addWidget(launch_box)
+
+        # 2. Open minimized
+        min_box = QFrame()
+        min_box.setObjectName("InnerBox")
+        m_row = QHBoxLayout(min_box)
+        m_row.setContentsMargins(12, 10, 12, 10)
+        m_row.setSpacing(10)
+        m_text = QVBoxLayout()
+        m_text.setSpacing(2)
+        self.start_min_title_lbl = QLabel("Open minimized")
+        self.start_min_title_lbl.setStyleSheet("font-weight: bold; font-size: 12px; background: transparent;")
+        self.start_min_desc_lbl = QLabel("Skip this window at launch — lives quietly in the tray.")
+        self.start_min_desc_lbl.setObjectName("Muted")
+        self.start_min_desc_lbl.setWordWrap(True)
+        m_text.addWidget(self.start_min_title_lbl)
+        m_text.addWidget(self.start_min_desc_lbl)
+        m_row.addLayout(m_text, 1)
+        self.start_min_btn = QPushButton("Off")
+        self.start_min_btn.setObjectName("Chip")
+        self.start_min_btn.setFixedWidth(64)
+        self.start_min_btn.clicked.connect(self._on_start_minimized_toggle)
+        m_row.addWidget(self.start_min_btn)
+        lay.addWidget(min_box)
+
+        return card
+
+    def _setup_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        tray = QSystemTrayIcon(self)
+        tray.setIcon(self.style().standardIcon(QStyle.SP_MediaVolume))
+        tray.setToolTip("Crusher ANC 2 Companion")
+        menu = QMenu(self)
+        self.tray_show_action = QAction("Show Window", self)
+        self.tray_show_action.triggered.connect(self._restore_from_tray)
+        self.tray_quit_action = QAction("Quit", self)
+        self.tray_quit_action.triggered.connect(self._quit_app)
+        menu.addAction(self.tray_show_action)
+        menu.addSeparator()
+        menu.addAction(self.tray_quit_action)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self.tray_icon = tray
+
+    def _restore_from_tray(self) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            if self.isVisible() and not self.isMinimized():
+                self.hide()
+            else:
+                self._restore_from_tray()
+
+    def _quit_app(self) -> None:
+        self._force_quit = True
+        self.close()
+
     def _build_headset_settings_card(self) -> QFrame:
         card = self._card()
         lay = QVBoxLayout(card)
@@ -998,6 +1171,22 @@ class CrusherDesktopWindow(QMainWindow):
         self.button_map_toggle_btn.setText(
             s["btn_hide"] if self.button_map_container.isVisible() else s["btn_show"]
         )
+        self.extras_title_lbl.setText(s["extras_title"])
+        self.dsp_boost_title_lbl.setText(s["dsp_bass_boost_title"])
+        self.dsp_boost_desc_lbl.setText(s["dsp_bass_boost_desc"])
+        self.spatial_3d_title_lbl.setText(s["spatial_3d_title"])
+        if self.config.spatial_3d_enabled and self.spatial_backend_label:
+            self.spatial_3d_desc_lbl.setText(f"{s['spatial_3d_desc']} ({self.spatial_backend_label})")
+        else:
+            self.spatial_3d_desc_lbl.setText(s["spatial_3d_desc"])
+        self.app_card_title_lbl.setText(s["app_card_title"])
+        self.start_launch_title_lbl.setText(s["start_at_launch_title"])
+        self.start_launch_desc_lbl.setText(s["start_at_launch_desc"])
+        self.start_min_title_lbl.setText(s["start_minimized_title"])
+        self.start_min_desc_lbl.setText(s["start_minimized_desc"])
+        if self.tray_icon is not None:
+            self.tray_show_action.setText(s["tray_show"])
+            self.tray_quit_action.setText(s["tray_quit"])
 
     def _on_scan_clicked(self) -> None:
         s = get_strings(self.config.language)
@@ -1138,10 +1327,56 @@ class CrusherDesktopWindow(QMainWindow):
     def _select_preset(self, preset: BassPreset) -> None:
         current_lang = self.config.language
         current_wheel_enabled = self.config.wheel_control_enabled
+        current_dsp = self.config.dsp_bass_boost
+        current_3d = self.config.spatial_3d_enabled
+        current_launch = self.config.start_at_launch
+        current_min = self.config.start_minimized
         self.config = BassEngineConfig.from_dict(preset.config.to_dict())
         self.config.language = current_lang
         self.config.wheel_control_enabled = current_wheel_enabled
+        self.config.dsp_bass_boost = current_dsp
+        self.config.spatial_3d_enabled = current_3d
+        self.config.start_at_launch = current_launch
+        self.config.start_minimized = current_min
         self.active_preset_id = preset.id
+        self._commit_config()
+
+    def _on_dsp_bass_boost_toggle(self) -> None:
+        new_state = not self.config.dsp_bass_boost
+        self.config.dsp_bass_boost = new_state
+        if new_state:
+            if self.device_eq_idx != 2:
+                self._prev_eq_before_dsp = self.device_eq_idx
+            self.device_eq_idx = 2
+            if self.bt.is_connected:
+                self.bt.set_device_eq(2)
+        else:
+            restore_eq = self._prev_eq_before_dsp if self._prev_eq_before_dsp != 2 else 1
+            self.device_eq_idx = restore_eq
+            if self.bt.is_connected:
+                self.bt.set_device_eq(restore_eq)
+        self._refresh_headset_controls()
+        self._commit_config()
+
+    def _on_spatial_3d_toggle(self) -> None:
+        new_state = not self.config.spatial_3d_enabled
+        self.config.spatial_3d_enabled = new_state
+        status = self.spatial_audio.set_enabled(new_state)
+        self.spatial_backend_label = status.backend if status.enabled else ""
+        self._apply_language()
+        self._commit_config()
+
+    def _on_start_at_launch_toggle(self) -> None:
+        desired = not self.config.start_at_launch
+        ok = set_autostart(desired, minimized=self.config.start_minimized)
+        if ok:
+            self.config.start_at_launch = desired
+        self._commit_config()
+
+    def _on_start_minimized_toggle(self) -> None:
+        self.config.start_minimized = not self.config.start_minimized
+        if self.config.start_at_launch:
+            set_autostart(True, minimized=self.config.start_minimized)
         self._commit_config()
 
     def _commit_config(self) -> None:
@@ -1351,8 +1586,12 @@ class CrusherDesktopWindow(QMainWindow):
 
     def _on_device_eq_clicked(self, idx: int) -> None:
         self.device_eq_idx = idx
+        if idx != 2:
+            self._prev_eq_before_dsp = idx
+        self.config.dsp_bass_boost = (idx == 2)
         self.bt.set_device_eq(idx)
         self._refresh_headset_controls()
+        self._commit_config()
 
     def _on_multipoint_toggle(self) -> None:
         self.multipoint_enabled = not self.multipoint_enabled
@@ -1377,7 +1616,13 @@ class CrusherDesktopWindow(QMainWindow):
             self._refresh_headset_controls()
         elif kind == "eq" and isinstance(value, int):
             self.device_eq_idx = value
+            if value != 2:
+                self._prev_eq_before_dsp = value
+            if self.config.dsp_bass_boost != (value == 2):
+                self.config.dsp_bass_boost = (value == 2)
+                self.engine.update_config(self.config)
             self._refresh_headset_controls()
+            self._refresh_all_controls()
         elif kind == "multipoint" and isinstance(value, bool):
             self.multipoint_enabled = value
             self._refresh_headset_controls()
@@ -1619,6 +1864,28 @@ class CrusherDesktopWindow(QMainWindow):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
 
+        # Extras toggles (DSP Bass Boost & 3D Sound)
+        self.dsp_boost_btn.setText(s["state_on"] if self.config.dsp_bass_boost else s["state_off"])
+        self.dsp_boost_btn.setProperty("selectedOrange", self.config.dsp_bass_boost)
+        self.dsp_boost_btn.style().unpolish(self.dsp_boost_btn)
+        self.dsp_boost_btn.style().polish(self.dsp_boost_btn)
+
+        self.spatial_3d_btn.setText(s["state_on"] if self.config.spatial_3d_enabled else s["state_off"])
+        self.spatial_3d_btn.setProperty("selectedBlue", self.config.spatial_3d_enabled)
+        self.spatial_3d_btn.style().unpolish(self.spatial_3d_btn)
+        self.spatial_3d_btn.style().polish(self.spatial_3d_btn)
+
+        # App toggles (Start at Launch & Open Minimized)
+        self.start_launch_btn.setText(s["state_on"] if self.config.start_at_launch else s["state_off"])
+        self.start_launch_btn.setProperty("selectedBlue", self.config.start_at_launch)
+        self.start_launch_btn.style().unpolish(self.start_launch_btn)
+        self.start_launch_btn.style().polish(self.start_launch_btn)
+
+        self.start_min_btn.setText(s["state_on"] if self.config.start_minimized else s["state_off"])
+        self.start_min_btn.setProperty("selectedBlue", self.config.start_minimized)
+        self.start_min_btn.style().unpolish(self.start_min_btn)
+        self.start_min_btn.style().polish(self.start_min_btn)
+
         self._rebuild_preset_buttons()
 
     def _rebuild_preset_buttons(self) -> None:
@@ -1639,16 +1906,26 @@ class CrusherDesktopWindow(QMainWindow):
         self._ui_timer.stop()
         self.audio.stop()
         self._stop_voice_pipeline()
+        self.spatial_audio.cleanup()
         self.bt.disconnect()
         self.tts.stop()
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
         super().closeEvent(event)
 
 
 def main() -> None:
+    start_minimized_arg = "--minimized" in sys.argv
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLESHEET)
     win = CrusherDesktopWindow()
-    win.show()
+    if start_minimized_arg or win.config.start_minimized:
+        if win.tray_icon is not None and win.tray_icon.isVisible():
+            win.hide()
+        else:
+            win.showMinimized()
+    else:
+        win.show()
     sys.exit(app.exec())
 
 
