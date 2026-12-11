@@ -18,6 +18,7 @@ from models import (
     DEFAULT_CONTROL_FREQUENCIES_HZ,
     FrequencyControlPoint,
     MAX_DB,
+    MAX_RELEASE_MS,
     MAX_THRESHOLD_DB,
     MIN_DB,
     MIN_THRESHOLD_DB,

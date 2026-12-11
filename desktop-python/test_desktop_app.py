@@ -190,10 +190,13 @@ class TestDesktopCrusherApp(unittest.TestCase):
 
         base_cfg = BassEngineConfig(control_mode=BassControlMode.MANUAL, threshold_db=-40.0, dsp_bass_boost=False)
         boost_cfg = BassEngineConfig(control_mode=BassControlMode.MANUAL, threshold_db=-40.0, dsp_bass_boost=True)
+        spatial_cfg = BassEngineConfig(control_mode=BassControlMode.MANUAL, threshold_db=-40.0, spatial_3d_enabled=True)
 
         f_base = FrequencyBoostEngine(base_cfg).process_pcm(sine_45, sr, 100.0)
         f_boost = FrequencyBoostEngine(boost_cfg).process_pcm(sine_45, sr, 100.0)
+        f_spatial = FrequencyBoostEngine(spatial_cfg).process_pcm(sine_45, sr, 100.0)
         self.assertGreaterEqual(f_boost.raw_target_level, f_base.raw_target_level)
+        self.assertGreater(f_spatial.effective_release_ms, f_base.effective_release_ms)
 
         # Round-trip persistence of new fields
         roundtrip = BassEngineConfig.from_dict(
