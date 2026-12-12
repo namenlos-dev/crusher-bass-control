@@ -662,8 +662,33 @@ class FrequencyBoostEngine:
                 eff_attack = min(eff_attack, 14.0)
                 eff_release = min(eff_release, 130.0)
 
+            # Gaming Mode: ultra-fast explosion/gunshot transient impact (20-70 Hz)
+            # with strict voice-chat/footstep gating above 100 Hz so dialogue never rumbles
+            if cfg.gaming_mode:
+                gaming_boosts = (98.0, 100.0, 96.0, 86.0, 68.0, 42.0, 18.0, 4.0, 0.0, 0.0)
+                gaming_thr_offsets = (-2.0, -2.0, -1.5, -1.0, 0.0, 2.0, 6.0, 14.0, 22.0, 24.0)
+                effective_points = [
+                    FrequencyControlPoint(hz, gaming_boosts[i])
+                    for i, hz in enumerate(DEFAULT_CONTROL_FREQUENCIES_HZ)
+                ]
+                effective_threshold_points = [
+                    FrequencyControlPoint(
+                        p.frequency_hz,
+                        max(-52.0, min(-1.0, p.boost_percent + gaming_thr_offsets[i])),
+                    )
+                    for i, p in enumerate(effective_threshold_points)
+                ]
+                effective_threshold_avg = float(
+                    np.mean([p.boost_percent for p in effective_threshold_points])
+                )
+                eff_attack = 8.0
+                eff_release = 110.0
+                output_scale = 1.0
+                sig_label = "Gaming Mode • Impact"
+                thr_mode_label = "Gaming"
+
             # 3D Sound spatial bloom: subtly widens haptic release tail for out-of-head immersion
-            if cfg.spatial_3d_enabled:
+            if cfg.spatial_3d_enabled and not cfg.gaming_mode:
                 eff_release = min(MAX_RELEASE_MS, eff_release * 1.22)
 
             dsp_scale = 1.15 if cfg.dsp_bass_boost else 1.0

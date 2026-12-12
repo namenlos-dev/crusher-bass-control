@@ -91,6 +91,7 @@ class BassEngineConfig:
     language: AppLanguage = AppLanguage.SYSTEM
     dsp_bass_boost: bool = False
     spatial_3d_enabled: bool = False
+    gaming_mode: bool = False
     start_at_launch: bool = False
     start_minimized: bool = False
     threshold_db: float = -32.0  # Master offset / average threshold (-55..0 dB)
@@ -118,6 +119,7 @@ class BassEngineConfig:
             "language": self.language.name,
             "dsp_bass_boost": self.dsp_bass_boost,
             "spatial_3d_enabled": self.spatial_3d_enabled,
+            "gaming_mode": self.gaming_mode,
             "start_at_launch": self.start_at_launch,
             "start_minimized": self.start_minimized,
             "threshold_db": self.threshold_db,
@@ -181,6 +183,7 @@ class BassEngineConfig:
             language=language,
             dsp_bass_boost=bool(data.get("dsp_bass_boost", False)),
             spatial_3d_enabled=bool(data.get("spatial_3d_enabled", False)),
+            gaming_mode=bool(data.get("gaming_mode", False)),
             start_at_launch=bool(data.get("start_at_launch", False)),
             start_minimized=bool(data.get("start_minimized", False)),
             threshold_db=base_thr,
@@ -252,6 +255,20 @@ BUILTIN_PRESETS: List[BassPreset] = [
             threshold_db=-28.0,
             attack_ms=12.0,
             release_ms=135.0,
+        ),
+    ),
+    BassPreset(
+        id="builtin_gaming",
+        name="Gaming (Impact)",
+        is_built_in=True,
+        config=BassEngineConfig(
+            control_points=_make_points(98, 100, 96, 86, 68, 42, 18, 4, 0, 0),
+            control_mode=BassControlMode.AUTO_THRESHOLD,
+            threshold_mode=ThresholdMode.KICK,
+            gaming_mode=True,
+            threshold_db=-28.0,
+            attack_ms=8.0,
+            release_ms=110.0,
         ),
     ),
 ]

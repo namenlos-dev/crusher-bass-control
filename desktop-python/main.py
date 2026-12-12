@@ -974,6 +974,27 @@ class CrusherDesktopWindow(QMainWindow):
         s3d_row.addWidget(self.spatial_3d_btn, 0, Qt.AlignVCenter)
         lay.addLayout(s3d_row)
 
+        lay.addWidget(self._hairline())
+
+        # 3. Gaming Mode
+        gm_row = QHBoxLayout()
+        gm_row.setSpacing(12)
+        gm_row.addWidget(self._icon_badge("GM"), 0, Qt.AlignTop)
+        gm_text = QVBoxLayout()
+        gm_text.setSpacing(2)
+        self.gaming_mode_title_lbl = QLabel("Gaming Mode")
+        self.gaming_mode_title_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px; color: #F3F4F6; background: transparent;")
+        self.gaming_mode_desc_lbl = QLabel("Ultra-fast explosion & gunshot impact (20–70 Hz) with voice chat & footsteps gated out.")
+        self.gaming_mode_desc_lbl.setObjectName("Muted")
+        self.gaming_mode_desc_lbl.setWordWrap(True)
+        gm_text.addWidget(self.gaming_mode_title_lbl)
+        gm_text.addWidget(self.gaming_mode_desc_lbl)
+        gm_row.addLayout(gm_text, 1)
+        self.gaming_mode_btn = ToggleSwitch(self.config.gaming_mode)
+        self.gaming_mode_btn.toggled.connect(lambda _c: self._on_gaming_mode_toggle())
+        gm_row.addWidget(self.gaming_mode_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(gm_row)
+
         return card
 
     def _build_app_card(self) -> QFrame:
@@ -1467,6 +1488,8 @@ class CrusherDesktopWindow(QMainWindow):
             self.spatial_3d_desc_lbl.setText(f"{s['spatial_3d_desc']} ({self.spatial_backend_label})")
         else:
             self.spatial_3d_desc_lbl.setText(s["spatial_3d_desc"])
+        self.gaming_mode_title_lbl.setText(s["gaming_mode_title"])
+        self.gaming_mode_desc_lbl.setText(s["gaming_mode_desc"])
         self.app_card_title_lbl.setText(s["app_card_title"])
         self.start_launch_title_lbl.setText(s["start_at_launch_title"])
         self.start_launch_desc_lbl.setText(s["start_at_launch_desc"])
@@ -1675,6 +1698,10 @@ class CrusherDesktopWindow(QMainWindow):
         status = self.spatial_audio.set_enabled(new_state)
         self.spatial_backend_label = status.backend if status.enabled else ""
         self._apply_language()
+        self._commit_config()
+
+    def _on_gaming_mode_toggle(self) -> None:
+        self.config.gaming_mode = not self.config.gaming_mode
         self._commit_config()
 
     def _on_start_at_launch_toggle(self) -> None:
@@ -2253,16 +2280,19 @@ class CrusherDesktopWindow(QMainWindow):
             btn.style().polish(btn)
 
         # Update left-column mode readout
-        if self.config.control_mode == BassControlMode.FULL_AUTO:
+        if self.config.gaming_mode:
+            self.meta_mode_val.setText("GAMING • IMPACT")
+        elif self.config.control_mode == BassControlMode.FULL_AUTO:
             self.meta_mode_val.setText(self.config.auto_profile.value)
         elif self.config.control_mode == BassControlMode.AUTO_THRESHOLD:
             self.meta_mode_val.setText(f"THR • {self.config.threshold_mode.value}")
         else:
             self.meta_mode_val.setText("Manual")
 
-        # Extras toggles (DSP Bass Boost & 3D Sound)
+        # Extras toggles (DSP Bass Boost, 3D Sound & Gaming Mode)
         self.dsp_boost_btn.setChecked(self.config.dsp_bass_boost)
         self.spatial_3d_btn.setChecked(self.config.spatial_3d_enabled)
+        self.gaming_mode_btn.setChecked(self.config.gaming_mode)
 
         # App toggles (Start at Launch & Open Minimized)
         self.start_launch_btn.setChecked(self.config.start_at_launch)
