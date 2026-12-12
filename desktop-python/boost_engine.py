@@ -28,7 +28,9 @@ from models import (
 )
 
 DISPLAY_BIN_COUNT = 37  # 20 Hz .. 200 Hz in 5 Hz steps
-BROADBAND_FFT_GAIN_DB = 11.0
+# Compensates for Windows WASAPI post-volume loopback & 2048-pt Hanning FFT bin width
+# vs Android Visualizer(0)'s full-scale 1024-pt FFT so Desktop hits as hard as Mobile.
+BROADBAND_FFT_GAIN_DB = 17.0
 
 
 @dataclass
@@ -707,8 +709,11 @@ class FrequencyBoostEngine:
 
                 above = db > bin_thr and boost > 0.5
                 if above:
-                    headroom = min(14.0, max(3.5, MAX_DB - bin_thr))
+                    # Punchy 10 dB headroom + 0.80 gamma curve matches Mobile Visualizer intensity
+                    # even when Windows system/app volume is below 100%
+                    headroom = min(10.0, max(3.0, MAX_DB - bin_thr))
                     excess = max(0.0, min(1.0, (db - bin_thr) / headroom))
+                    excess = excess ** 0.80
                     weighted = excess * boost * output_scale
                     weighted_sum += weighted
                     active_count += 1
@@ -755,12 +760,12 @@ class FrequencyBoostEngine:
 
         dt_ms = max(1.0, min(250.0, timestamp_ms - self._last_ts_ms))
         self._last_ts_ms = timestamp_ms
-        # Enforce a gentle 18 ms minimum attack constant to prevent abrupt 0->100 haptic step clicks
-        eff_tau = max(18.0, attack_ms) if raw_target > self._envelope else max(25.0, release_ms)
+        # Keep attack snappy (8 ms floor) so short kicks & gunshots reach full 90-100% impact
+        # while still smoothing out instantaneous 0->100 step clicks.
+        eff_tau = max(8.0, attack_ms) if raw_target > self._envelope else max(20.0, release_ms)
         alpha = 1.0 - math.exp(-dt_ms / eff_tau)
         next_val = self._envelope + alpha * (raw_target - self._envelope)
-        # Slew-rate limit extreme instantaneous step jumps (prevents transducer crackle on sudden hits)
-        max_step = max(25.0, dt_ms * 0.95)
+        max_step = max(45.0, dt_ms * 2.2)
         delta = next_val - self._envelope
         if delta > max_step:
             next_val = self._envelope + max_step
