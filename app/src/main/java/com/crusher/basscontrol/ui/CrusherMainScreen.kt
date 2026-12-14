@@ -44,6 +44,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -126,6 +128,7 @@ fun CrusherMainScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val hapticLabStatus by viewModel.hapticLabStatus.collectAsStateWithLifecycle()
     val hapticTimerRemainingSec by viewModel.hapticTimerRemainingSec.collectAsStateWithLifecycle()
+    val hapticSweepFreqHz by viewModel.hapticSweepFreqHz.collectAsStateWithLifecycle()
     val strings = remember(state.config.language) { AppStrings.forLanguage(state.config.language) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -484,7 +487,9 @@ fun CrusherMainScreen(
                     onReleaseChange = viewModel::onUpdateReleaseMs,
                     onToggleOnsetDropBoost = viewModel::onToggleOnsetDropBoost,
                     onToggleHapticStabilizer = viewModel::onToggleHapticStabilizer,
-                    onToggleExplosionAftershock = viewModel::onToggleExplosionAftershock
+                    onToggleExplosionAftershock = viewModel::onToggleExplosionAftershock,
+                    onUpdateSmartParams = viewModel::onUpdateSmartHapticsParams,
+                    onResetSmartDefaults = viewModel::onResetSmartHapticsDefaults
                 )
                 PresetsCard(
                     presets = state.presets,
@@ -555,16 +560,31 @@ fun CrusherMainScreen(
                 HapticLabCard(
                     statusText = hapticLabStatus,
                     timerRemainingSec = hapticTimerRemainingSec,
+                    sweepFreqHz = hapticSweepFreqHz,
+                    hapticBalance = state.config.hapticBalance,
                     notificationHapticsEnabled = state.config.notificationHapticsEnabled,
+                    notificationPulseIntensity = state.config.notificationPulseIntensity,
+                    notificationPulseFreqHz = state.config.notificationPulseFreqHz,
+                    notificationTtsEnabled = state.config.notificationTtsEnabled,
+                    notificationTtsLanguage = state.config.notificationTtsLanguage,
+                    notificationAllowedPackages = state.config.notificationAllowedPackages,
                     notificationAccessGranted = CrusherNotificationListener.isPermissionGranted(context),
                     isMetronomeInitiallyRunning = viewModel.isMetronomeRunning(),
                     onTriggerPulse = viewModel::onTriggerHapticPulse,
                     onRunSweep = viewModel::onRunResonanceSweep,
                     onRunLrTest = viewModel::onRunLrStereoTest,
+                    onUpdateHapticBalance = viewModel::onUpdateHapticBalance,
                     onToggleMetronome = viewModel::onToggleMetronome,
                     onStartTimer = viewModel::onStartHapticTimer,
                     onStopTimer = viewModel::onStopHapticTimer,
                     onToggleNotificationHaptics = viewModel::onToggleNotificationHaptics,
+                    onUpdateNotifIntensity = viewModel::onUpdateNotificationPulseIntensity,
+                    onUpdateNotifFreq = viewModel::onUpdateNotificationPulseFreq,
+                    onTestNotifPulse = viewModel::onTestNotificationPulse,
+                    onToggleNotifTts = viewModel::onToggleNotificationTts,
+                    onSelectNotifTtsLang = viewModel::onSelectNotificationTtsLanguage,
+                    onToggleNotifApp = viewModel::onToggleNotificationAppPackage,
+                    onClearNotifApps = viewModel::onClearNotificationAppFilter,
                     onOpenNotificationAccess = {
                         runCatching {
                             context.startActivity(
@@ -936,7 +956,9 @@ private fun FineTuningCard(
     onReleaseChange: (Float) -> Unit,
     onToggleOnsetDropBoost: () -> Unit,
     onToggleHapticStabilizer: () -> Unit,
-    onToggleExplosionAftershock: () -> Unit
+    onToggleExplosionAftershock: () -> Unit,
+    onUpdateSmartParams: (Float, Float, Float, Float, Float, Float) -> Unit,
+    onResetSmartDefaults: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1187,6 +1209,7 @@ private fun FineTuningCard(
         }
 
         // Smart Haptics DSP Enhancers (Onset/Drop Boost, Stabilizer, Explosion Aftershock)
+        var showSmartAdv by remember { mutableStateOf(false) }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1195,12 +1218,36 @@ private fun FineTuningCard(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = "SMART HAPTICS (DSP)",
-                style = MaterialTheme.typography.labelSmall,
-                color = CrusherColors.TextMuted,
-                letterSpacing = 1.sp
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "SMART HAPTICS (DSP)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CrusherColors.TextMuted,
+                    letterSpacing = 1.sp
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (showSmartAdv) CrusherColors.AccentBlueSoft else CrusherColors.Surface)
+                        .border(
+                            1.dp,
+                            if (showSmartAdv) CrusherColors.AccentBlue else CrusherColors.Border,
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable { showSmartAdv = !showSmartAdv }
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "⚙",
+                        fontSize = 12.sp,
+                        color = if (showSmartAdv) Color.White else CrusherColors.TextSecondary
+                    )
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1237,6 +1284,97 @@ private fun FineTuningCard(
                             selectedBorderColor = CrusherColors.AccentOrange
                         )
                     )
+                }
+            }
+
+            if (showSmartAdv) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TuningSliderRow(
+                        label = "Onset Sensitivity",
+                        valueText = "%.1f".format(config.onsetSensitivity),
+                        value = config.onsetSensitivity,
+                        valueRange = 0.5f..3.5f,
+                        accentColor = CrusherColors.AccentOrange,
+                        onValueChange = {
+                            onUpdateSmartParams(
+                                it, config.onsetBoostStrength, config.stabilizerTarget,
+                                config.stabilizerMaxGain, config.aftershockThreshold, config.aftershockDecayMs
+                            )
+                        }
+                    )
+                    TuningSliderRow(
+                        label = "Drop Boost Strength",
+                        valueText = "+${config.onsetBoostStrength.roundToInt()}%",
+                        value = config.onsetBoostStrength,
+                        valueRange = 5f..35f,
+                        accentColor = CrusherColors.AccentOrange,
+                        onValueChange = {
+                            onUpdateSmartParams(
+                                config.onsetSensitivity, it, config.stabilizerTarget,
+                                config.stabilizerMaxGain, config.aftershockThreshold, config.aftershockDecayMs
+                            )
+                        }
+                    )
+                    TuningSliderRow(
+                        label = "Stabilizer Target",
+                        valueText = "${config.stabilizerTarget.roundToInt()}%",
+                        value = config.stabilizerTarget,
+                        valueRange = 60f..100f,
+                        accentColor = CrusherColors.AccentBlue,
+                        onValueChange = {
+                            onUpdateSmartParams(
+                                config.onsetSensitivity, config.onsetBoostStrength, it,
+                                config.stabilizerMaxGain, config.aftershockThreshold, config.aftershockDecayMs
+                            )
+                        }
+                    )
+                    TuningSliderRow(
+                        label = "Stabilizer Max Gain",
+                        valueText = "%.2f×".format(config.stabilizerMaxGain),
+                        value = config.stabilizerMaxGain,
+                        valueRange = 1.0f..2.0f,
+                        accentColor = CrusherColors.AccentBlue,
+                        onValueChange = {
+                            onUpdateSmartParams(
+                                config.onsetSensitivity, config.onsetBoostStrength, config.stabilizerTarget,
+                                it, config.aftershockThreshold, config.aftershockDecayMs
+                            )
+                        }
+                    )
+                    TuningSliderRow(
+                        label = "Aftershock Trigger",
+                        valueText = "${config.aftershockThreshold.roundToInt()}%",
+                        value = config.aftershockThreshold,
+                        valueRange = 55f..90f,
+                        accentColor = CrusherColors.AccentOrange,
+                        onValueChange = {
+                            onUpdateSmartParams(
+                                config.onsetSensitivity, config.onsetBoostStrength, config.stabilizerTarget,
+                                config.stabilizerMaxGain, it, config.aftershockDecayMs
+                            )
+                        }
+                    )
+                    TuningSliderRow(
+                        label = "Aftershock Decay",
+                        valueText = "${config.aftershockDecayMs.roundToInt()} ms",
+                        value = config.aftershockDecayMs,
+                        valueRange = 150f..900f,
+                        accentColor = CrusherColors.AccentOrange,
+                        onValueChange = {
+                            onUpdateSmartParams(
+                                config.onsetSensitivity, config.onsetBoostStrength, config.stabilizerTarget,
+                                config.stabilizerMaxGain, config.aftershockThreshold, it
+                            )
+                        }
+                    )
+                    OutlinedButton(
+                        onClick = onResetSmartDefaults,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(vertical = 6.dp)
+                    ) {
+                        Text("Standardwerte zurücksetzen", fontSize = 11.5.sp, color = CrusherColors.TextPrimary)
+                    }
                 }
             }
         }
@@ -1879,21 +2017,60 @@ private fun ExtrasCard(
 private fun HapticLabCard(
     statusText: String,
     timerRemainingSec: Int,
+    sweepFreqHz: Int,
+    hapticBalance: Float,
     notificationHapticsEnabled: Boolean,
+    notificationPulseIntensity: Int,
+    notificationPulseFreqHz: Float,
+    notificationTtsEnabled: Boolean,
+    notificationTtsLanguage: String,
+    notificationAllowedPackages: List<String>,
     notificationAccessGranted: Boolean,
     isMetronomeInitiallyRunning: Boolean,
     onTriggerPulse: (Float) -> Unit,
     onRunSweep: () -> Unit,
     onRunLrTest: (Float) -> Unit,
+    onUpdateHapticBalance: (Float) -> Unit,
     onToggleMetronome: (Int, Float) -> Boolean,
     onStartTimer: (Int) -> Unit,
     onStopTimer: () -> Unit,
     onToggleNotificationHaptics: (Boolean) -> Unit,
+    onUpdateNotifIntensity: (Int) -> Unit,
+    onUpdateNotifFreq: (Float) -> Unit,
+    onTestNotifPulse: () -> Unit,
+    onToggleNotifTts: (Boolean) -> Unit,
+    onSelectNotifTtsLang: (String) -> Unit,
+    onToggleNotifApp: (String) -> Unit,
+    onClearNotifApps: () -> Unit,
     onOpenNotificationAccess: () -> Unit
 ) {
+    val context = LocalContext.current
     var testFreqHz by remember { mutableStateOf(45f) }
     var metroBpm by remember { mutableStateOf(100f) }
     var metroRunning by remember { mutableStateOf(isMetronomeInitiallyRunning) }
+    var showTtsLangMenu by remember { mutableStateOf(false) }
+    var showAppPickerDialog by remember { mutableStateOf(false) }
+
+    val ttsLanguages = remember {
+        listOf(
+            "system" to "System (Standard)",
+            "de-DE" to "Deutsch",
+            "en-US" to "English (US)",
+            "en-GB" to "English (UK)",
+            "es-ES" to "Español",
+            "fr-FR" to "Français",
+            "it-IT" to "Italiano",
+            "pt-BR" to "Português",
+            "nl-NL" to "Nederlands",
+            "pl-PL" to "Polski",
+            "tr-TR" to "Türkçe",
+            "ru-RU" to "Русский",
+            "ja-JP" to "日本語",
+            "ko-KR" to "한국어",
+            "zh-CN" to "中文",
+            "ar-SA" to "العربية"
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -1964,6 +2141,56 @@ private fun HapticLabCard(
             }
         }
 
+        // Live visible rising frequency bar during bass sweep
+        if (sweepFreqHz > 0) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CrusherColors.SurfaceElevated)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Bass-Sweep aktiv", fontSize = 11.5.sp, color = CrusherColors.TextSecondary)
+                    Text(
+                        text = "$sweepFreqHz Hz",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CrusherColors.AccentOrange
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { ((sweepFreqHz - 20f) / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = CrusherColors.AccentOrange,
+                    trackColor = CrusherColors.Surface
+                )
+            }
+        }
+
+        // Left / Right Haptic Balance slider
+        val balPct = (hapticBalance * 100f).roundToInt()
+        val balLabel = when {
+            balPct in -3..3 -> "Center"
+            balPct < 0 -> "L ${-balPct}%"
+            else -> "R $balPct%"
+        }
+        TuningSliderRow(
+            label = "L / R Haptik-Balance",
+            valueText = balLabel,
+            value = hapticBalance,
+            valueRange = -1f..1f,
+            accentColor = CrusherColors.AccentBlue,
+            onValueChange = onUpdateHapticBalance
+        )
+
         // 2. Haptic Metronome & Countdown Timer
         TuningSliderRow(
             label = "Haptik-Metronom",
@@ -2023,43 +2250,153 @@ private fun HapticLabCard(
             }
         }
 
-        // 3. Notification Haptics (Android NotificationListenerService + 4s anti-spam cooldown)
-        Row(
+        // 3. Notification Haptics & TTS Readout (per-app + strength + frequency + any language)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(CrusherColors.SurfaceElevated)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Notification Haptics",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = CrusherColors.TextPrimary
-                )
-                Text(
-                    text = if (notificationAccessGranted) {
-                        "45 Hz Doppel-Impuls bei Benachrichtigungen (4s Cooldown)"
-                    } else {
-                        "Benachrichtigungszugriff erforderlich (1× aktivieren)"
-                    },
-                    fontSize = 11.sp,
-                    color = CrusherColors.TextSecondary,
-                    lineHeight = 14.sp
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Notification Haptics",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CrusherColors.TextPrimary
+                    )
+                    Text(
+                        text = if (notificationAccessGranted) {
+                            "${notificationPulseFreqHz.roundToInt()} Hz • $notificationPulseIntensity% (4s Cooldown)"
+                        } else {
+                            "Benachrichtigungszugriff erforderlich (1× aktivieren)"
+                        },
+                        fontSize = 11.sp,
+                        color = CrusherColors.TextSecondary,
+                        lineHeight = 14.sp
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = notificationHapticsEnabled,
+                    onCheckedChange = onToggleNotificationHaptics,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = CrusherColors.AccentOrange
+                    )
                 )
             }
-            Spacer(Modifier.width(8.dp))
-            Switch(
-                checked = notificationHapticsEnabled,
-                onCheckedChange = onToggleNotificationHaptics,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = CrusherColors.AccentOrange
+
+            if (notificationHapticsEnabled) {
+                TuningSliderRow(
+                    label = "Puls-Stärke",
+                    valueText = "$notificationPulseIntensity%",
+                    value = notificationPulseIntensity.toFloat(),
+                    valueRange = 10f..100f,
+                    accentColor = CrusherColors.AccentOrange,
+                    onValueChange = { onUpdateNotifIntensity(it.roundToInt()) }
                 )
-            )
+                TuningSliderRow(
+                    label = "Puls-Frequenz",
+                    valueText = "${notificationPulseFreqHz.roundToInt()} Hz",
+                    value = notificationPulseFreqHz,
+                    valueRange = 20f..120f,
+                    accentColor = CrusherColors.AccentOrange,
+                    onValueChange = onUpdateNotifFreq
+                )
+                OutlinedButton(
+                    onClick = onTestNotifPulse,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(vertical = 6.dp)
+                ) {
+                    Text("Benachrichtigungs-Puls testen", fontSize = 11.5.sp, color = CrusherColors.TextPrimary)
+                }
+            }
+
+            // TTS Readout Toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Benachrichtigungen vorlesen (TTS)",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = CrusherColors.TextPrimary
+                    )
+                    Text(
+                        text = "Liest App, Titel & Nachricht über das Headset vor",
+                        fontSize = 10.5.sp,
+                        color = CrusherColors.TextSecondary
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = notificationTtsEnabled,
+                    onCheckedChange = onToggleNotifTts,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = CrusherColors.AccentBlue
+                    )
+                )
+            }
+
+            if (notificationTtsEnabled) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    val currentLangLabel = ttsLanguages.firstOrNull { it.first == notificationTtsLanguage }?.second
+                        ?: notificationTtsLanguage
+                    OutlinedButton(
+                        onClick = { showTtsLangMenu = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "TTS-Sprache: $currentLangLabel",
+                            fontSize = 11.5.sp,
+                            color = CrusherColors.TextPrimary
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showTtsLangMenu,
+                        onDismissRequest = { showTtsLangMenu = false }
+                    ) {
+                        ttsLanguages.forEach { (tag, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label, fontSize = 13.sp) },
+                                onClick = {
+                                    onSelectNotifTtsLang(tag)
+                                    showTtsLangMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Per-App filter picker
+            val appFilterLabel = if (notificationAllowedPackages.isEmpty()) {
+                "Apps wählen (Alle Apps aktiv)"
+            } else {
+                "Apps wählen (${notificationAllowedPackages.size} ausgewählt)"
+            }
+            OutlinedButton(
+                onClick = { showAppPickerDialog = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(vertical = 6.dp)
+            ) {
+                Text(appFilterLabel, fontSize = 11.5.sp, color = CrusherColors.TextPrimary)
+            }
         }
 
         if (!notificationAccessGranted) {
@@ -2075,6 +2412,75 @@ private fun HapticLabCard(
                 )
             }
         }
+    }
+
+    if (showAppPickerDialog) {
+        val installedApps = remember {
+            val pm = context.packageManager
+            val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+            pm.queryIntentActivities(mainIntent, 0)
+                .mapNotNull { ri ->
+                    val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+                    if (pkg == context.packageName) return@mapNotNull null
+                    val label = ri.loadLabel(pm)?.toString()?.ifBlank { pkg } ?: pkg
+                    pkg to label
+                }
+                .distinctBy { it.first }
+                .sortedBy { it.second.lowercase() }
+        }
+        AlertDialog(
+            onDismissRequest = { showAppPickerDialog = false },
+            title = { Text("Apps für Benachrichtigungen", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Keine Auswahl = alle Apps aktiv.",
+                        fontSize = 11.sp,
+                        color = CrusherColors.TextSecondary,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                    installedApps.forEach { (pkg, label) ->
+                        val checked = pkg in notificationAllowedPackages
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleNotifApp(pkg) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { onToggleNotifApp(pkg) },
+                                colors = CheckboxDefaults.colors(checkedColor = CrusherColors.AccentOrange)
+                            )
+                            Text(
+                                text = label,
+                                fontSize = 13.sp,
+                                color = CrusherColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onClearNotifApps() }) {
+                    Text("Alle Apps")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAppPickerDialog = false }) {
+                    Text("Fertig")
+                }
+            }
+        )
     }
 }
 

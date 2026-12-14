@@ -29,6 +29,21 @@ class SystemAudioCapture:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._running = False
+        self._stereo_balance: float = 0.0  # -1.0 (Left) .. 0.0 (Center) .. +1.0 (Right)
+
+    def set_stereo_balance(self, balance: float) -> None:
+        self._stereo_balance = max(-1.0, min(1.0, float(balance)))
+
+    def _mix_channels(self, frame_2d: np.ndarray) -> np.ndarray:
+        if frame_2d.shape[1] < 2:
+            return frame_2d[:, 0]
+        bal = self._stereo_balance
+        if abs(bal) < 0.01:
+            return frame_2d.mean(axis=1)
+        lw = 1.0 - max(0.0, bal)
+        rw = 1.0 + min(0.0, bal)
+        norm = max(0.001, lw + rw)
+        return (frame_2d[:, 0] * lw + frame_2d[:, 1] * rw) / norm
 
     @property
     def is_running(self) -> bool:
@@ -90,7 +105,7 @@ class SystemAudioCapture:
                 raw = stream.read(hop, exception_on_overflow=False)
                 samples = np.frombuffer(raw, dtype=np.float32)
                 if channels > 1:
-                    samples = samples.reshape(-1, channels).mean(axis=1)
+                    samples = self._mix_channels(samples.reshape(-1, channels))
                 ring = np.roll(ring, -len(samples))
                 ring[-len(samples) :] = samples
                 self.on_pcm_frame(ring.copy(), sample_rate, time.monotonic() * 1000.0)
@@ -155,7 +170,7 @@ class SystemAudioCapture:
                 nonlocal ring
                 if self._stop_event.is_set():
                     return
-                mono = indata.mean(axis=1) if indata.ndim > 1 else indata.flatten()
+                mono = self._mix_channels(indata) if indata.ndim > 1 else indata.flatten()
                 ring = np.roll(ring, -len(mono))
                 ring[-len(mono) :] = mono
                 self.on_pcm_frame(ring.copy(), sample_rate, time.monotonic() * 1000.0)

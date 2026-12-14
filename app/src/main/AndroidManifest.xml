@@ -24,6 +24,14 @@
         android:name="android.hardware.bluetooth"
         android:required="true" />
 
+    <!-- Required on Android 11+ to list launcher apps in the Notification TTS/Haptics app picker -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".CrusherApplication"
         android:allowBackup="true"

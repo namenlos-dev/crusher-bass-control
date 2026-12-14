@@ -996,8 +996,11 @@ class FrequencyBoostEngine(
 
         if (currentConfig.onsetDropBoost && rawTarget > 5f) {
             val fluxSpike = (posFlux - fluxEma * 1.15f).coerceAtLeast(0f)
-            if (fluxSpike > 1.8f) {
-                rawTarget = (rawTarget + (fluxSpike * 3.2f).coerceAtMost(22f)).coerceAtMost(100f)
+            val sensThr = currentConfig.onsetSensitivity.coerceIn(0.5f, 3.5f)
+            val maxBoost = currentConfig.onsetBoostStrength.coerceIn(5f, 35f)
+            if (fluxSpike > sensThr) {
+                rawTarget = (rawTarget + ((fluxSpike - sensThr * 0.5f) * 3.6f).coerceAtMost(maxBoost))
+                    .coerceAtMost(100f)
             } else if (posFlux < 0.6f && rawTarget < 65f) {
                 rawTarget *= 0.90f
             }
@@ -1009,7 +1012,9 @@ class FrequencyBoostEngine(
             } else {
                 stabilizerPeakEma * 0.992f + rawTarget * 0.008f
             }
-            val stabGain = (88f / stabilizerPeakEma.coerceAtLeast(30f)).coerceIn(0.75f, 1.45f)
+            val targetPct = currentConfig.stabilizerTarget.coerceIn(60f, 100f)
+            val maxGain = currentConfig.stabilizerMaxGain.coerceIn(1.0f, 2.0f)
+            val stabGain = (targetPct / stabilizerPeakEma.coerceAtLeast(30f)).coerceIn(0.70f, maxGain)
             rawTarget = (rawTarget * stabGain).coerceAtMost(100f)
         }
 
@@ -1019,13 +1024,15 @@ class FrequencyBoostEngine(
             for (b in 0 until subCount) {
                 if (bandDbs[b] > subPeakDb) subPeakDb = bandDbs[b]
             }
-            if (rawTarget >= 76f && subPeakDb > -14f && posFlux >= 2.2f) {
-                aftershockLevel = maxOf(aftershockLevel, (rawTarget * 0.92f).coerceAtMost(92f))
+            val trigThr = currentConfig.aftershockThreshold.coerceIn(55f, 90f)
+            val decayMs = currentConfig.aftershockDecayMs.coerceIn(150f, 900f)
+            if (rawTarget >= trigThr && subPeakDb > -14f && posFlux >= 2.0f) {
+                aftershockLevel = maxOf(aftershockLevel, (rawTarget * 0.92f).coerceAtMost(94f))
                 aftershockTsMs = timestampMs
             } else if (aftershockLevel > 1f && aftershockTsMs >= 0L) {
                 val dtAfter = (timestampMs - aftershockTsMs).coerceIn(1L, 250L).toFloat()
                 aftershockTsMs = timestampMs
-                aftershockLevel *= exp(-dtAfter / 420f)
+                aftershockLevel *= exp(-dtAfter / decayMs)
                 if (aftershockLevel < 2f) aftershockLevel = 0f
             }
             rawTarget = maxOf(rawTarget, aftershockLevel)

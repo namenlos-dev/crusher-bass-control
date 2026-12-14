@@ -759,31 +759,37 @@ class FrequencyBoostEngine:
             if cfg.onset_drop_boost and raw_target > 5.0:
                 # Sudden drop/kick transient above rolling flux baseline gets instant punch boost
                 flux_spike = max(0.0, pos_flux - self._flux_ema * 1.15)
-                if flux_spike > 1.8:
-                    raw_target = min(100.0, raw_target + min(22.0, flux_spike * 3.2))
+                sens_thr = max(0.5, min(3.5, cfg.onset_sensitivity))
+                max_boost = max(5.0, min(35.0, cfg.onset_boost_strength))
+                if flux_spike > sens_thr:
+                    raw_target = min(100.0, raw_target + min(max_boost, (flux_spike - sens_thr * 0.5) * 3.6))
                 elif pos_flux < 0.6 and raw_target < 65.0:
                     # Slightly restrain flat sustained build-up so the real drop hits harder
                     raw_target *= 0.90
 
             if cfg.haptic_stabilizer and raw_target > 6.0:
-                # Track rolling active peak and normalize toward ~88% target punch (0.75x .. 1.45x)
+                # Track rolling active peak and normalize toward user target punch
                 if raw_target > self._stabilizer_peak_ema:
                     self._stabilizer_peak_ema = self._stabilizer_peak_ema * 0.85 + raw_target * 0.15
                 else:
                     self._stabilizer_peak_ema = self._stabilizer_peak_ema * 0.992 + raw_target * 0.008
-                stab_gain = max(0.75, min(1.45, 88.0 / max(30.0, self._stabilizer_peak_ema)))
+                target_pct = max(60.0, min(100.0, cfg.stabilizer_target))
+                max_gain = max(1.0, min(2.0, cfg.stabilizer_max_gain))
+                stab_gain = max(0.70, min(max_gain, target_pct / max(30.0, self._stabilizer_peak_ema)))
                 raw_target = min(100.0, raw_target * stab_gain)
 
             if cfg.explosion_aftershock:
-                # Huge sub-bass (20-55 Hz) impact triggers a ~450 ms decaying aftershock tail
+                # Huge sub-bass (20-55 Hz) impact triggers a user-tunable decaying aftershock tail
                 sub_peak_db = float(np.max(band_dbs[:5]))
-                if raw_target >= 76.0 and sub_peak_db > -14.0 and pos_flux >= 2.2:
-                    self._aftershock_level = max(self._aftershock_level, min(92.0, raw_target * 0.92))
+                trig_thr = max(55.0, min(90.0, cfg.aftershock_threshold))
+                decay_ms = max(150.0, min(900.0, cfg.aftershock_decay_ms))
+                if raw_target >= trig_thr and sub_peak_db > -14.0 and pos_flux >= 2.0:
+                    self._aftershock_level = max(self._aftershock_level, min(94.0, raw_target * 0.92))
                     self._aftershock_ts_ms = timestamp_ms
                 elif self._aftershock_level > 1.0 and self._aftershock_ts_ms >= 0.0:
                     dt_after = max(1.0, min(250.0, timestamp_ms - self._aftershock_ts_ms))
                     self._aftershock_ts_ms = timestamp_ms
-                    self._aftershock_level *= math.exp(-dt_after / 420.0)
+                    self._aftershock_level *= math.exp(-dt_after / decay_ms)
                     if self._aftershock_level < 2.0:
                         self._aftershock_level = 0.0
                 raw_target = max(raw_target, self._aftershock_level)

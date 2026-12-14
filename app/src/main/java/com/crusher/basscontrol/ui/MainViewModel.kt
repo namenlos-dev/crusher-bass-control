@@ -287,6 +287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val hapticLabStatus: StateFlow<String> = controller.hapticLabStatus
     val hapticTimerRemainingSec: StateFlow<Int> = controller.hapticTimerRemainingSec
+    val hapticSweepFreqHz: StateFlow<Int> = controller.hapticSweepFreqHz
 
     fun isMetronomeRunning(): Boolean = controller.hapticPulsePlayer.isMetronomeRunning
 
@@ -305,20 +306,104 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         applyConfigUpdate(current.copy(explosionAftershock = !current.explosionAftershock), presetId = _activePresetId.value)
     }
 
+    fun onUpdateSmartHapticsParams(
+        onsetSensitivity: Float = _config.value.onsetSensitivity,
+        onsetBoostStrength: Float = _config.value.onsetBoostStrength,
+        stabilizerTarget: Float = _config.value.stabilizerTarget,
+        stabilizerMaxGain: Float = _config.value.stabilizerMaxGain,
+        aftershockThreshold: Float = _config.value.aftershockThreshold,
+        aftershockDecayMs: Float = _config.value.aftershockDecayMs
+    ) {
+        val current = _config.value
+        applyConfigUpdate(
+            current.copy(
+                onsetSensitivity = onsetSensitivity.coerceIn(0.5f, 3.5f),
+                onsetBoostStrength = onsetBoostStrength.coerceIn(5f, 35f),
+                stabilizerTarget = stabilizerTarget.coerceIn(60f, 100f),
+                stabilizerMaxGain = stabilizerMaxGain.coerceIn(1.0f, 2.0f),
+                aftershockThreshold = aftershockThreshold.coerceIn(55f, 90f),
+                aftershockDecayMs = aftershockDecayMs.coerceIn(150f, 900f)
+            ),
+            presetId = _activePresetId.value
+        )
+    }
+
+    fun onResetSmartHapticsDefaults() {
+        onUpdateSmartHapticsParams(
+            onsetSensitivity = 1.8f,
+            onsetBoostStrength = 22f,
+            stabilizerTarget = 88f,
+            stabilizerMaxGain = 1.45f,
+            aftershockThreshold = 76f,
+            aftershockDecayMs = 420f
+        )
+    }
+
+    fun onUpdateHapticBalance(balance: Float) {
+        val current = _config.value
+        applyConfigUpdate(current.copy(hapticBalance = balance.coerceIn(-1f, 1f)), presetId = _activePresetId.value)
+    }
+
     fun onToggleNotificationHaptics(enabled: Boolean) {
         val current = _config.value
         applyConfigUpdate(current.copy(notificationHapticsEnabled = enabled), presetId = _activePresetId.value)
     }
 
+    fun onUpdateNotificationPulseIntensity(intensity: Int) {
+        val current = _config.value
+        applyConfigUpdate(current.copy(notificationPulseIntensity = intensity.coerceIn(10, 100)), presetId = _activePresetId.value)
+    }
+
+    fun onUpdateNotificationPulseFreq(freqHz: Float) {
+        val current = _config.value
+        applyConfigUpdate(current.copy(notificationPulseFreqHz = freqHz.coerceIn(20f, 120f)), presetId = _activePresetId.value)
+    }
+
+    fun onToggleNotificationTts(enabled: Boolean) {
+        val current = _config.value
+        applyConfigUpdate(current.copy(notificationTtsEnabled = enabled), presetId = _activePresetId.value)
+    }
+
+    fun onSelectNotificationTtsLanguage(langTag: String) {
+        val current = _config.value
+        applyConfigUpdate(current.copy(notificationTtsLanguage = langTag), presetId = _activePresetId.value)
+    }
+
+    fun onToggleNotificationAppPackage(packageName: String) {
+        val current = _config.value
+        val updated = current.notificationAllowedPackages.toMutableList()
+        if (packageName in updated) updated.remove(packageName) else updated.add(packageName)
+        applyConfigUpdate(current.copy(notificationAllowedPackages = updated), presetId = _activePresetId.value)
+    }
+
+    fun onClearNotificationAppFilter() {
+        val current = _config.value
+        applyConfigUpdate(current.copy(notificationAllowedPackages = emptyList()), presetId = _activePresetId.value)
+    }
+
+    fun onTestNotificationPulse() {
+        val cfg = _config.value
+        controller.hapticPulsePlayer.triggerPulse(
+            freqHz = cfg.notificationPulseFreqHz,
+            durationMs = 160,
+            intensity = cfg.notificationPulseIntensity,
+            pan = cfg.hapticBalance,
+            repeat = 2,
+            gapMs = 100,
+            label = "Notif-Test (${cfg.notificationPulseFreqHz.toInt()} Hz • ${cfg.notificationPulseIntensity}%)"
+        )
+    }
+
     fun onTriggerHapticPulse(freqHz: Float) {
         controller.hapticPulsePlayer.triggerPulse(
             freqHz = freqHz,
+            pan = _config.value.hapticBalance,
             label = "Pulse ${freqHz.toInt()} Hz"
         )
     }
 
     fun onRunResonanceSweep() {
-        controller.hapticPulsePlayer.runResonanceSweep()
+        controller.runResonanceSweep(pan = _config.value.hapticBalance)
     }
 
     fun onRunLrStereoTest(freqHz: Float) {
@@ -330,7 +415,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             controller.hapticPulsePlayer.stopMetronome()
             false
         } else {
-            controller.hapticPulsePlayer.startMetronome(bpm = bpm, freqHz = freqHz)
+            controller.hapticPulsePlayer.startMetronome(
+                bpm = bpm,
+                freqHz = freqHz,
+                pan = _config.value.hapticBalance
+            )
             true
         }
     }

@@ -95,6 +95,13 @@ class BassEngineConfig:
     onset_drop_boost: bool = False
     haptic_stabilizer: bool = False
     explosion_aftershock: bool = False
+    onset_sensitivity: float = 1.8       # 0.5 .. 3.5 (lower = triggers on softer transients)
+    onset_boost_strength: float = 22.0   # 5.0 .. 35.0 (% extra punch on drops)
+    stabilizer_target: float = 88.0      # 60.0 .. 100.0 (%)
+    stabilizer_max_gain: float = 1.45    # 1.0 .. 2.0x
+    aftershock_threshold: float = 76.0   # 55.0 .. 90.0 (%)
+    aftershock_decay_ms: float = 420.0   # 150.0 .. 900.0 ms
+    haptic_balance: float = 0.0          # -1.0 (Left) .. 0.0 (Center) .. +1.0 (Right)
     game_telemetry_enabled: bool = False
     start_at_launch: bool = False
     start_minimized: bool = False
@@ -127,6 +134,13 @@ class BassEngineConfig:
             "onset_drop_boost": self.onset_drop_boost,
             "haptic_stabilizer": self.haptic_stabilizer,
             "explosion_aftershock": self.explosion_aftershock,
+            "onset_sensitivity": self.onset_sensitivity,
+            "onset_boost_strength": self.onset_boost_strength,
+            "stabilizer_target": self.stabilizer_target,
+            "stabilizer_max_gain": self.stabilizer_max_gain,
+            "aftershock_threshold": self.aftershock_threshold,
+            "aftershock_decay_ms": self.aftershock_decay_ms,
+            "haptic_balance": self.haptic_balance,
             "game_telemetry_enabled": self.game_telemetry_enabled,
             "start_at_launch": self.start_at_launch,
             "start_minimized": self.start_minimized,
@@ -195,6 +209,13 @@ class BassEngineConfig:
             onset_drop_boost=bool(data.get("onset_drop_boost", False)),
             haptic_stabilizer=bool(data.get("haptic_stabilizer", False)),
             explosion_aftershock=bool(data.get("explosion_aftershock", False)),
+            onset_sensitivity=float(data.get("onset_sensitivity", 1.8)),
+            onset_boost_strength=float(data.get("onset_boost_strength", 22.0)),
+            stabilizer_target=float(data.get("stabilizer_target", 88.0)),
+            stabilizer_max_gain=float(data.get("stabilizer_max_gain", 1.45)),
+            aftershock_threshold=float(data.get("aftershock_threshold", 76.0)),
+            aftershock_decay_ms=float(data.get("aftershock_decay_ms", 420.0)),
+            haptic_balance=float(data.get("haptic_balance", 0.0)),
             game_telemetry_enabled=bool(data.get("game_telemetry_enabled", False)),
             start_at_launch=bool(data.get("start_at_launch", False)),
             start_minimized=bool(data.get("start_minimized", False)),

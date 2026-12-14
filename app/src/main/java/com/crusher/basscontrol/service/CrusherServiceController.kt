@@ -47,10 +47,20 @@ class CrusherServiceController(context: Context) {
     private val _hapticTimerRemainingSec = MutableStateFlow(0)
     val hapticTimerRemainingSec: StateFlow<Int> = _hapticTimerRemainingSec.asStateFlow()
 
+    private val _hapticSweepFreqHz = MutableStateFlow(0)
+    val hapticSweepFreqHz: StateFlow<Int> = _hapticSweepFreqHz.asStateFlow()
+
     val hapticPulsePlayer = HapticPulsePlayer(
         setHapticLevel = { level, force -> bluetoothManager.enqueueLevel(level, force) },
         onStatusChanged = { msg -> _hapticLabStatus.value = msg }
     )
+
+    fun runResonanceSweep(pan: Float = 0f) {
+        hapticPulsePlayer.runResonanceSweep(
+            pan = pan,
+            onSweepFreqChanged = { hz -> _hapticSweepFreqHz.value = hz }
+        )
+    }
 
     fun startHapticTimer(minutes: Int) {
         hapticPulsePlayer.startTimer(minutes) { rem ->

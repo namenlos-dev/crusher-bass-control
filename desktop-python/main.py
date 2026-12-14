@@ -332,6 +332,7 @@ class AppSignals(QObject):
     headset_update = Signal(str, object)
     haptic_status = Signal(str)
     haptic_timer_tick = Signal(int)
+    haptic_sweep_freq = Signal(int)
 
 
 class CrusherDesktopWindow(QMainWindow):
@@ -380,6 +381,7 @@ class CrusherDesktopWindow(QMainWindow):
         self.signals.headset_update.connect(self._on_headset_update)
         self.signals.haptic_status.connect(self._on_haptic_lab_status)
         self.signals.haptic_timer_tick.connect(self._on_haptic_timer_tick)
+        self.signals.haptic_sweep_freq.connect(self._on_haptic_sweep_freq)
 
         self.engine = FrequencyBoostEngine(self.config)
         self.bt = CrusherBluetoothManager(
@@ -410,6 +412,7 @@ class CrusherDesktopWindow(QMainWindow):
             self.spatial_backend_label = st.backend
         if self.config.game_telemetry_enabled:
             self.haptic_lab.start_telemetry_server()
+        self.audio.set_stereo_balance(self.config.haptic_balance)
         self._refresh_all_controls()
         self._tick_ui()
 
@@ -906,9 +909,18 @@ class CrusherDesktopWindow(QMainWindow):
         sh_lay = QVBoxLayout(sh_box)
         sh_lay.setContentsMargins(12, 10, 12, 10)
         sh_lay.setSpacing(6)
+        sh_hdr = QHBoxLayout()
         sh_lbl = QLabel("SMART HAPTICS (DSP)")
         sh_lbl.setObjectName("SectionTitle")
-        sh_lay.addWidget(sh_lbl)
+        sh_hdr.addWidget(sh_lbl, 1)
+        self.smart_adv_btn = QPushButton("⚙")
+        self.smart_adv_btn.setObjectName("Chip")
+        self.smart_adv_btn.setFixedSize(28, 24)
+        self.smart_adv_btn.setToolTip("Advanced Smart Haptics DSP settings")
+        self.smart_adv_btn.clicked.connect(self._on_toggle_smart_adv_panel)
+        sh_hdr.addWidget(self.smart_adv_btn)
+        sh_lay.addLayout(sh_hdr)
+
         sh_row = QHBoxLayout()
         sh_row.setSpacing(6)
         self.onset_boost_btn = QPushButton("Onset / Drop")
@@ -929,6 +941,59 @@ class CrusherDesktopWindow(QMainWindow):
         self.aftershock_btn.clicked.connect(self._on_aftershock_toggle)
         sh_row.addWidget(self.aftershock_btn, 1)
         sh_lay.addLayout(sh_row)
+
+        # Collapsible Advanced Smart Haptics DSP tuning panel
+        self.smart_adv_panel = QWidget()
+        adv_lay = QVBoxLayout(self.smart_adv_panel)
+        adv_lay.setContentsMargins(0, 6, 0, 2)
+        adv_lay.setSpacing(5)
+
+        def _adv_row(title: str, lo: int, hi: int, val: int, fmt: str, cb):
+            r_hdr = QHBoxLayout()
+            l_t = QLabel(title)
+            l_t.setObjectName("Muted")
+            l_v = QLabel(fmt)
+            l_v.setStyleSheet("font-family: Consolas; font-size: 11px; color: #E5E7EB; background: transparent;")
+            r_hdr.addWidget(l_t, 1)
+            r_hdr.addWidget(l_v)
+            adv_lay.addLayout(r_hdr)
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(lo, hi)
+            sl.setValue(val)
+            sl.valueChanged.connect(cb)
+            adv_lay.addWidget(sl)
+            return sl, l_v
+
+        self.adv_onset_sens_sl, self.adv_onset_sens_lbl = _adv_row(
+            "Onset Sensitivity", 5, 35, int(round(self.config.onset_sensitivity * 10)),
+            f"{self.config.onset_sensitivity:.1f}", self._on_adv_smart_changed
+        )
+        self.adv_onset_str_sl, self.adv_onset_str_lbl = _adv_row(
+            "Drop Boost Strength", 5, 35, int(round(self.config.onset_boost_strength)),
+            f"+{int(round(self.config.onset_boost_strength))}%", self._on_adv_smart_changed
+        )
+        self.adv_stab_tgt_sl, self.adv_stab_tgt_lbl = _adv_row(
+            "Stabilizer Target", 60, 100, int(round(self.config.stabilizer_target)),
+            f"{int(round(self.config.stabilizer_target))}%", self._on_adv_smart_changed
+        )
+        self.adv_stab_gain_sl, self.adv_stab_gain_lbl = _adv_row(
+            "Stabilizer Max Gain", 100, 200, int(round(self.config.stabilizer_max_gain * 100)),
+            f"{self.config.stabilizer_max_gain:.2f}×", self._on_adv_smart_changed
+        )
+        self.adv_after_thr_sl, self.adv_after_thr_lbl = _adv_row(
+            "Aftershock Trigger", 55, 90, int(round(self.config.aftershock_threshold)),
+            f"{int(round(self.config.aftershock_threshold))}%", self._on_adv_smart_changed
+        )
+        self.adv_after_dec_sl, self.adv_after_dec_lbl = _adv_row(
+            "Aftershock Decay", 150, 900, int(round(self.config.aftershock_decay_ms)),
+            f"{int(round(self.config.aftershock_decay_ms))} ms", self._on_adv_smart_changed
+        )
+        adv_reset_btn = QPushButton("Reset Smart Defaults")
+        adv_reset_btn.setObjectName("Chip")
+        adv_reset_btn.clicked.connect(self._on_reset_smart_defaults)
+        adv_lay.addWidget(adv_reset_btn)
+        self.smart_adv_panel.hide()
+        sh_lay.addWidget(self.smart_adv_panel)
         lay.addWidget(sh_box)
 
         # Crusher Bass Wheel assignment box (In Development — OFF by default)
@@ -1068,11 +1133,22 @@ class CrusherDesktopWindow(QMainWindow):
         test_btns.setSpacing(6)
         b_pulse = QPushButton("Pulse")
         b_pulse.setObjectName("Chip")
-        b_pulse.clicked.connect(lambda: self.haptic_lab.trigger_pulse(freq_hz=self.test_freq_slider.value(), label=f"Pulse {self.test_freq_slider.value()} Hz"))
+        b_pulse.clicked.connect(
+            lambda: self.haptic_lab.trigger_pulse(
+                freq_hz=self.test_freq_slider.value(),
+                pan=self.config.haptic_balance,
+                label=f"Pulse {self.test_freq_slider.value()} Hz",
+            )
+        )
         b_sweep = QPushButton("Sweep")
         b_sweep.setObjectName("Chip")
         b_sweep.setToolTip("20 -> 120 Hz sweep to locate your headset's mechanical resonance peak")
-        b_sweep.clicked.connect(lambda: self.haptic_lab.run_resonance_sweep())
+        b_sweep.clicked.connect(
+            lambda: self.haptic_lab.run_resonance_sweep(
+                pan=self.config.haptic_balance,
+                on_sweep_freq=lambda hz: self.signals.haptic_sweep_freq.emit(hz),
+            )
+        )
         b_lr = QPushButton("L / R")
         b_lr.setObjectName("Chip")
         b_lr.setToolTip("Tests Left then Right earcup at the selected frequency")
@@ -1081,6 +1157,35 @@ class CrusherDesktopWindow(QMainWindow):
         test_btns.addWidget(b_sweep, 1)
         test_btns.addWidget(b_lr, 1)
         lay.addLayout(test_btns)
+
+        # Live Sweep Frequency Bar (visible while sweep is running)
+        self.sweep_live_lbl = QLabel("")
+        self.sweep_live_lbl.setStyleSheet("font-family: Consolas; font-size: 13px; font-weight: 700; color: #F59E0B; background: transparent;")
+        self.sweep_live_lbl.hide()
+        lay.addWidget(self.sweep_live_lbl)
+        self.sweep_bar = QProgressBar()
+        self.sweep_bar.setRange(20, 120)
+        self.sweep_bar.setValue(20)
+        self.sweep_bar.setTextVisible(False)
+        self.sweep_bar.setFixedHeight(6)
+        self.sweep_bar.hide()
+        lay.addWidget(self.sweep_bar)
+
+        # Left / Right Haptic Bass Balance (-100 L .. 0 Center .. +100 R)
+        bal_row = QHBoxLayout()
+        bal_lbl = QLabel("L / R Haptic Balance")
+        bal_lbl.setObjectName("Muted")
+        self.haptic_bal_val_lbl = QLabel("Center")
+        self.haptic_bal_val_lbl.setStyleSheet("font-family: Consolas; font-size: 11.5px; font-weight: 600; color: #E5E7EB; background: transparent;")
+        bal_row.addWidget(bal_lbl, 1)
+        bal_row.addWidget(self.haptic_bal_val_lbl)
+        lay.addLayout(bal_row)
+
+        self.haptic_bal_slider = QSlider(Qt.Horizontal)
+        self.haptic_bal_slider.setRange(-100, 100)
+        self.haptic_bal_slider.setValue(int(round(self.config.haptic_balance * 100)))
+        self.haptic_bal_slider.valueChanged.connect(self._on_haptic_balance_changed)
+        lay.addWidget(self.haptic_bal_slider)
 
         # 4b. Haptic Metronome & Countdown Timer
         metro_row = QHBoxLayout()
@@ -1862,6 +1967,59 @@ class CrusherDesktopWindow(QMainWindow):
         self.config.explosion_aftershock = not self.config.explosion_aftershock
         self._commit_config()
 
+    def _on_toggle_smart_adv_panel(self) -> None:
+        vis = not self.smart_adv_panel.isVisible()
+        self.smart_adv_panel.setVisible(vis)
+        self.smart_adv_btn.setProperty("selectedBlue", vis)
+        self.smart_adv_btn.style().unpolish(self.smart_adv_btn)
+        self.smart_adv_btn.style().polish(self.smart_adv_btn)
+
+    def _on_adv_smart_changed(self) -> None:
+        self.config.onset_sensitivity = self.adv_onset_sens_sl.value() / 10.0
+        self.config.onset_boost_strength = float(self.adv_onset_str_sl.value())
+        self.config.stabilizer_target = float(self.adv_stab_tgt_sl.value())
+        self.config.stabilizer_max_gain = self.adv_stab_gain_sl.value() / 100.0
+        self.config.aftershock_threshold = float(self.adv_after_thr_sl.value())
+        self.config.aftershock_decay_ms = float(self.adv_after_dec_sl.value())
+        self.adv_onset_sens_lbl.setText(f"{self.config.onset_sensitivity:.1f}")
+        self.adv_onset_str_lbl.setText(f"+{int(round(self.config.onset_boost_strength))}%")
+        self.adv_stab_tgt_lbl.setText(f"{int(round(self.config.stabilizer_target))}%")
+        self.adv_stab_gain_lbl.setText(f"{self.config.stabilizer_max_gain:.2f}×")
+        self.adv_after_thr_lbl.setText(f"{int(round(self.config.aftershock_threshold))}%")
+        self.adv_after_dec_lbl.setText(f"{int(round(self.config.aftershock_decay_ms))} ms")
+        self._commit_config()
+
+    def _on_reset_smart_defaults(self) -> None:
+        self.config.onset_sensitivity = 1.8
+        self.config.onset_boost_strength = 22.0
+        self.config.stabilizer_target = 88.0
+        self.config.stabilizer_max_gain = 1.45
+        self.config.aftershock_threshold = 76.0
+        self.config.aftershock_decay_ms = 420.0
+        self._commit_config()
+
+    def _on_haptic_balance_changed(self, value: int) -> None:
+        bal = max(-1.0, min(1.0, value / 100.0))
+        self.config.haptic_balance = bal
+        self.audio.set_stereo_balance(bal)
+        if abs(value) <= 3:
+            self.haptic_bal_val_lbl.setText("Center")
+        elif value < 0:
+            self.haptic_bal_val_lbl.setText(f"L {abs(value)}%")
+        else:
+            self.haptic_bal_val_lbl.setText(f"R {value}%")
+        self._commit_config()
+
+    def _on_haptic_sweep_freq(self, hz: int) -> None:
+        if hz <= 0:
+            self.sweep_live_lbl.hide()
+            self.sweep_bar.hide()
+        else:
+            self.sweep_live_lbl.setText(f"Sweep: {hz} Hz")
+            self.sweep_live_lbl.show()
+            self.sweep_bar.setValue(max(20, min(120, hz)))
+            self.sweep_bar.show()
+
     def _on_metronome_toggle(self) -> None:
         if self.haptic_lab.is_metronome_running:
             self.haptic_lab.stop_metronome()
@@ -1870,6 +2028,7 @@ class CrusherDesktopWindow(QMainWindow):
             self.haptic_lab.start_metronome(
                 bpm=self.metro_slider.value(),
                 freq_hz=self.test_freq_slider.value(),
+                pan=self.config.haptic_balance,
             )
             self.metro_btn.setProperty("selectedOrange", True)
         self.metro_btn.style().unpolish(self.metro_btn)
@@ -2495,7 +2654,7 @@ class CrusherDesktopWindow(QMainWindow):
         self.gaming_mode_btn.setChecked(self.config.gaming_mode)
         self.telemetry_btn.setChecked(self.config.game_telemetry_enabled)
 
-        # Smart Haptics DSP chips
+        # Smart Haptics DSP chips & Advanced sliders
         for btn, active in (
             (self.onset_boost_btn, self.config.onset_drop_boost),
             (self.stabilizer_btn, self.config.haptic_stabilizer),
@@ -2504,6 +2663,23 @@ class CrusherDesktopWindow(QMainWindow):
             btn.setProperty("selectedOrange", active)
             btn.style().unpolish(btn)
             btn.style().polish(btn)
+
+        for sl, val in (
+            (self.adv_onset_sens_sl, int(round(self.config.onset_sensitivity * 10))),
+            (self.adv_onset_str_sl, int(round(self.config.onset_boost_strength))),
+            (self.adv_stab_tgt_sl, int(round(self.config.stabilizer_target))),
+            (self.adv_stab_gain_sl, int(round(self.config.stabilizer_max_gain * 100))),
+            (self.adv_after_thr_sl, int(round(self.config.aftershock_threshold))),
+            (self.adv_after_dec_sl, int(round(self.config.aftershock_decay_ms))),
+            (self.haptic_bal_slider, int(round(self.config.haptic_balance * 100))),
+        ):
+            sl.blockSignals(True)
+            sl.setValue(val)
+            sl.blockSignals(False)
+        bal_pct = int(round(self.config.haptic_balance * 100))
+        self.haptic_bal_val_lbl.setText(
+            "Center" if abs(bal_pct) <= 3 else (f"L {abs(bal_pct)}%" if bal_pct < 0 else f"R {bal_pct}%")
+        )
 
         # App toggles (Start at Launch & Open Minimized)
         self.start_launch_btn.setChecked(self.config.start_at_launch)

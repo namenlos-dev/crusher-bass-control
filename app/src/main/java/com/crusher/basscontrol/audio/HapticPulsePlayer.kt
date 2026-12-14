@@ -91,19 +91,45 @@ class HapticPulsePlayer(
         }
     }
 
-    fun runResonanceSweep(intensity: Int = 85) {
+    fun runResonanceSweep(
+        intensity: Int = 85,
+        pan: Float = 0f,
+        onSweepFreqChanged: (Int) -> Unit = {}
+    ) {
         scope.launch {
             if (!playMutex.tryLock()) return@launch
+            var trackerJob: Job? = null
             try {
-                beginOverride(4_000L)
-                onStatusChanged("Sweep: 20 → 120 Hz…")
-                val pcm = synthesizeSweep(20f, 120f, 3.5f)
+                val durationSec = 3.5f
+                val durationMs = (durationSec * 1000f).toLong()
+                beginOverride(durationMs + 500L)
+                onStatusChanged("Sweep: 20 Hz")
+                onSweepFreqChanged(20)
+                val pcm = synthesizeSweep(20f, 120f, durationSec, pan = pan)
                 setHapticLevel(intensity.coerceIn(0, 100), true)
                 delay(60L)
+
+                trackerJob = scope.launch {
+                    val t0 = SystemClock.elapsedRealtime()
+                    while (isActive) {
+                        val elapsed = SystemClock.elapsedRealtime() - t0
+                        val frac = (elapsed.toDouble() / durationMs.toDouble()).coerceIn(0.0, 1.0)
+                        val curHz = (20.0 * (120.0 / 20.0).pow(frac)).roundToInt()
+                        onStatusChanged("Sweep: $curHz Hz")
+                        onSweepFreqChanged(curHz)
+                        if (frac >= 1.0) break
+                        delay(55L)
+                    }
+                }
+
                 playStereoPcm(pcm)
+                trackerJob.cancel()
                 setHapticLevel(0, true)
+                onSweepFreqChanged(0)
                 onStatusChanged("Sweep fertig")
             } finally {
+                trackerJob?.cancel()
+                onSweepFreqChanged(0)
                 playMutex.unlock()
             }
         }
@@ -130,11 +156,11 @@ class HapticPulsePlayer(
         }
     }
 
-    fun startMetronome(bpm: Int, freqHz: Float = 45f, intensity: Int = 80) {
+    fun startMetronome(bpm: Int, freqHz: Float = 45f, intensity: Int = 80, pan: Float = 0f) {
         stopMetronome()
         val safeBpm = bpm.coerceIn(40, 180)
         val intervalMs = (60_000L / safeBpm).coerceAtLeast(300L)
-        val pcm = synthesizePulse(freqHz, 110, pan = 0f)
+        val pcm = synthesizePulse(freqHz, 110, pan = pan)
         val clamped = intensity.coerceIn(0, 100)
         onStatusChanged("Metronome: $safeBpm BPM")
         metronomeJob = scope.launch {
@@ -207,11 +233,19 @@ class HapticPulsePlayer(
         return out
     }
 
-    private fun synthesizeSweep(startHz: Float, endHz: Float, durationSec: Float): ShortArray {
+    private fun synthesizeSweep(
+        startHz: Float,
+        endHz: Float,
+        durationSec: Float,
+        pan: Float = 0f
+    ): ShortArray {
         val frames = (SAMPLE_RATE * durationSec).toInt().coerceAtLeast(128)
         val fade = minOf(frames / 8, (SAMPLE_RATE * 0.04f).toInt())
         val k = (endHz.toDouble() / startHz.toDouble().coerceAtLeast(1.0)).pow(1.0 / durationSec.toDouble())
         val lnK = ln(k)
+        val p = pan.coerceIn(-1f, 1f)
+        val leftGain = if (p <= 0f) 1f else (1f - p)
+        val rightGain = if (p >= 0f) 1f else (1f + p)
         val out = ShortArray(frames * 2)
 
         for (i in 0 until frames) {
@@ -222,10 +256,9 @@ class HapticPulsePlayer(
                 fade > 1 && i >= frames - fade -> (0.5 * (1.0 - cos(PI * (frames - 1 - i) / fade))).toFloat()
                 else -> 1f
             }
-            val s = (sin(phase).toFloat() * env * PULSE_AMPLITUDE * 32767f)
-                .roundToInt().coerceIn(-32767, 32767).toShort()
-            out[i * 2] = s
-            out[i * 2 + 1] = s
+            val sample = sin(phase).toFloat() * env * PULSE_AMPLITUDE
+            out[i * 2] = (sample * leftGain * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
+            out[i * 2 + 1] = (sample * rightGain * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
         }
         return out
     }

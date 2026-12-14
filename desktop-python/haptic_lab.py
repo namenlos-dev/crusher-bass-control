@@ -109,10 +109,11 @@ def synthesize_sweep(
     start_hz: float = 20.0,
     end_hz: float = 120.0,
     duration_s: float = 3.5,
+    pan: float = 0.0,
     amplitude: float = PULSE_AMPLITUDE,
     sample_rate: int = SAMPLE_RATE_HZ,
 ) -> np.ndarray:
-    """Generates a smooth logarithmic 20 -> 120 Hz frequency sweep to find headset haptic resonance."""
+    """Generates a smooth logarithmic 20 -> 120 Hz frequency sweep with optional L/R pan."""
     n = max(128, int(sample_rate * duration_s))
     t = np.arange(n, dtype=np.float64) / float(sample_rate)
     k = (end_hz / max(1.0, start_hz)) ** (1.0 / max(0.1, duration_s))
@@ -126,7 +127,10 @@ def synthesize_sweep(
         wave[-fade:] *= ramp[::-1]
 
     wave *= float(amplitude)
-    return np.column_stack((wave, wave))
+    pan_clamped = max(-1.0, min(1.0, float(pan)))
+    left_gain = 1.0 if pan_clamped <= 0.0 else (1.0 - pan_clamped)
+    right_gain = 1.0 if pan_clamped >= 0.0 else (1.0 + pan_clamped)
+    return np.column_stack((wave * left_gain, wave * right_gain))
 
 
 class HapticLabController:
@@ -219,21 +223,54 @@ class HapticLabController:
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def run_resonance_sweep(self, intensity: int = 85) -> None:
-        """Plays a 20 -> 120 Hz logarithmic sweep (3.5 s) so the user can feel their headset's resonant peak."""
+    def run_resonance_sweep(
+        self,
+        intensity: int = 85,
+        pan: float = 0.0,
+        on_sweep_freq: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        """Plays a 20 -> 120 Hz logarithmic sweep (3.5 s) with live frequency progress callbacks."""
         def _worker() -> None:
             if not self._play_lock.acquire(blocking=False):
                 return
+            stop_tracker = threading.Event()
             try:
-                self._begin_override(4.0)
-                self._emit_status("Sweep: 20 → 120 Hz…")
-                pcm = synthesize_sweep(20.0, 120.0, duration_s=3.5)
+                duration_s = 3.5
+                self._begin_override(duration_s + 0.5)
+                self._emit_status("Sweep: 20 Hz")
+                pcm = synthesize_sweep(20.0, 120.0, duration_s=duration_s, pan=pan)
                 self._set_haptic_level(max(0, min(100, int(intensity))), True)
                 time.sleep(0.06)
+
+                def _track_freq() -> None:
+                    t0 = time.monotonic()
+                    while not stop_tracker.is_set():
+                        elapsed = time.monotonic() - t0
+                        frac = max(0.0, min(1.0, elapsed / duration_s))
+                        cur_hz = int(round(20.0 * ((120.0 / 20.0) ** frac)))
+                        self._emit_status(f"Sweep: {cur_hz} Hz")
+                        if on_sweep_freq:
+                            try:
+                                on_sweep_freq(cur_hz)
+                            except Exception:
+                                pass
+                        if frac >= 1.0 or stop_tracker.wait(0.055):
+                            break
+
+                tracker = threading.Thread(target=_track_freq, daemon=True)
+                tracker.start()
                 _play_stereo_pcm(pcm)
+                stop_tracker.set()
+                tracker.join(timeout=0.2)
                 self._set_haptic_level(0, True)
+                if on_sweep_freq:
+                    try:
+                        on_sweep_freq(0)
+                    except Exception:
+                        pass
                 self._emit_status("Sweep abgeschlossen")
             finally:
+                stop_tracker.set()
                 self._play_lock.release()
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -261,13 +298,13 @@ class HapticLabController:
 
     # --- Metronome ---
 
-    def start_metronome(self, bpm: int, freq_hz: float = 45.0, intensity: int = 80) -> None:
+    def start_metronome(self, bpm: int, freq_hz: float = 45.0, intensity: int = 80, pan: float = 0.0) -> None:
         self.stop_metronome()
         self._metro_bpm = max(40, min(180, int(bpm)))
         self._metro_stop.clear()
 
         def _loop() -> None:
-            pcm = synthesize_pulse(freq_hz=freq_hz, duration_ms=110)
+            pcm = synthesize_pulse(freq_hz=freq_hz, duration_ms=110, pan=pan)
             self._emit_status(f"Metronome: {self._metro_bpm} BPM")
             while not self._metro_stop.is_set():
                 interval = 60.0 / float(self._metro_bpm)
