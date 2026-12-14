@@ -1,0 +1,275 @@
+package com.crusher.basscontrol.audio
+
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.os.SystemClock
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Audio-plane low-frequency haptic pulse synthesizer for Android (AudioTrack stereo 16-bit PCM).
+ * Coordinates with live FFT bass control via Smart Priority ([isOverrideActive]) so alerts,
+ * resonance sweeps, L/R stereo tests, metronome ticks, and timer alerts cleanly pulse the
+ * Crusher ANC 2 transducers at a gentle -14 dB output level.
+ */
+class HapticPulsePlayer(
+    private val setHapticLevel: (level: Int, force: Boolean) -> Unit,
+    private val onStatusChanged: (String) -> Unit = {}
+) {
+    companion object {
+        private const val TAG = "HapticPulsePlayer"
+        private const val SAMPLE_RATE = 48_000
+        private const val PULSE_AMPLITUDE = 0.20f // ~ -14 dB gentle audio level
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val playMutex = Mutex()
+
+    @Volatile
+    private var overrideUntilElapsedMs: Long = 0L
+
+    private var metronomeJob: Job? = null
+    private var timerJob: Job? = null
+
+    val isOverrideActive: Boolean
+        get() = SystemClock.elapsedRealtime() < overrideUntilElapsedMs
+
+    val isMetronomeRunning: Boolean
+        get() = metronomeJob?.isActive == true
+
+    private fun beginOverride(durationMs: Long) {
+        val until = SystemClock.elapsedRealtime() + durationMs
+        if (until > overrideUntilElapsedMs) {
+            overrideUntilElapsedMs = until
+        }
+    }
+
+    fun triggerPulse(
+        freqHz: Float = 45f,
+        durationMs: Int = 240,
+        intensity: Int = 85,
+        pan: Float = 0f,
+        repeat: Int = 1,
+        gapMs: Int = 120,
+        label: String? = null
+    ) {
+        scope.launch {
+            if (!playMutex.tryLock()) return@launch
+            try {
+                val totalMs = (durationMs * repeat + gapMs * (repeat - 1).coerceAtLeast(0)) + 260L
+                beginOverride(totalMs)
+                if (!label.isNullOrBlank()) onStatusChanged(label)
+                val pcm = synthesizePulse(freqHz, durationMs, pan)
+                val clamped = intensity.coerceIn(0, 100)
+                for (idx in 0 until repeat) {
+                    setHapticLevel(clamped, true)
+                    delay(55L)
+                    playStereoPcm(pcm)
+                    if (idx + 1 < repeat) {
+                        setHapticLevel(0, true)
+                        delay(gapMs.toLong())
+                    }
+                }
+                setHapticLevel(0, true)
+            } finally {
+                playMutex.unlock()
+            }
+        }
+    }
+
+    fun runResonanceSweep(intensity: Int = 85) {
+        scope.launch {
+            if (!playMutex.tryLock()) return@launch
+            try {
+                beginOverride(4_000L)
+                onStatusChanged("Sweep: 20 → 120 Hz…")
+                val pcm = synthesizeSweep(20f, 120f, 3.5f)
+                setHapticLevel(intensity.coerceIn(0, 100), true)
+                delay(60L)
+                playStereoPcm(pcm)
+                setHapticLevel(0, true)
+                onStatusChanged("Sweep fertig")
+            } finally {
+                playMutex.unlock()
+            }
+        }
+    }
+
+    fun runLrStereoTest(freqHz: Float = 45f, intensity: Int = 90) {
+        scope.launch {
+            if (!playMutex.tryLock()) return@launch
+            try {
+                beginOverride(1_900L)
+                val clamped = intensity.coerceIn(0, 100)
+                setHapticLevel(clamped, true)
+                delay(60L)
+                onStatusChanged("L/R Test: Links (${freqHz.roundToInt()} Hz)…")
+                playStereoPcm(synthesizePulse(freqHz, 420, pan = -1f))
+                delay(350L)
+                onStatusChanged("L/R Test: Rechts (${freqHz.roundToInt()} Hz)…")
+                playStereoPcm(synthesizePulse(freqHz, 420, pan = +1f))
+                setHapticLevel(0, true)
+                onStatusChanged("L/R Test fertig")
+            } finally {
+                playMutex.unlock()
+            }
+        }
+    }
+
+    fun startMetronome(bpm: Int, freqHz: Float = 45f, intensity: Int = 80) {
+        stopMetronome()
+        val safeBpm = bpm.coerceIn(40, 180)
+        val intervalMs = (60_000L / safeBpm).coerceAtLeast(300L)
+        val pcm = synthesizePulse(freqHz, 110, pan = 0f)
+        val clamped = intensity.coerceIn(0, 100)
+        onStatusChanged("Metronome: $safeBpm BPM")
+        metronomeJob = scope.launch {
+            while (isActive) {
+                val t0 = SystemClock.elapsedRealtime()
+                beginOverride(minOf(intervalMs, 350L))
+                setHapticLevel(clamped, true)
+                playStereoPcm(pcm)
+                setHapticLevel(0, true)
+                val elapsed = SystemClock.elapsedRealtime() - t0
+                val wait = intervalMs - elapsed
+                if (wait > 0L) delay(wait)
+            }
+        }
+    }
+
+    fun stopMetronome() {
+        metronomeJob?.cancel()
+        metronomeJob = null
+        onStatusChanged("Metronome gestoppt")
+    }
+
+    fun startTimer(minutes: Int, onTick: (remainingSec: Int) -> Unit) {
+        stopTimer()
+        val totalSec = (minutes * 60).coerceAtLeast(5)
+        timerJob = scope.launch {
+            var remaining = totalSec
+            while (remaining > 0 && isActive) {
+                onTick(remaining)
+                delay(1_000L)
+                remaining--
+            }
+            if (isActive) {
+                onTick(0)
+                triggerPulse(
+                    freqHz = 45f,
+                    durationMs = 260,
+                    intensity = 92,
+                    repeat = 3,
+                    gapMs = 160,
+                    label = "Timer fertig!"
+                )
+            }
+        }
+    }
+
+    fun stopTimer() {
+        timerJob?.cancel()
+        timerJob = null
+    }
+
+    private fun synthesizePulse(freqHz: Float, durationMs: Int, pan: Float): ShortArray {
+        val frames = ((SAMPLE_RATE * durationMs) / 1000).coerceAtLeast(64)
+        val fade = minOf(frames / 4, (SAMPLE_RATE * 0.018f).toInt())
+        val p = pan.coerceIn(-1f, 1f)
+        val leftGain = if (p <= 0f) 1f else (1f - p)
+        val rightGain = if (p >= 0f) 1f else (1f + p)
+        val out = ShortArray(frames * 2)
+
+        for (i in 0 until frames) {
+            val env = when {
+                fade > 1 && i < fade -> (0.5 * (1.0 - cos(PI * i / fade))).toFloat()
+                fade > 1 && i >= frames - fade -> (0.5 * (1.0 - cos(PI * (frames - 1 - i) / fade))).toFloat()
+                else -> 1f
+            }
+            val sample = sin(2.0 * PI * freqHz * i / SAMPLE_RATE).toFloat() * env * PULSE_AMPLITUDE
+            out[i * 2] = (sample * leftGain * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
+            out[i * 2 + 1] = (sample * rightGain * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
+        }
+        return out
+    }
+
+    private fun synthesizeSweep(startHz: Float, endHz: Float, durationSec: Float): ShortArray {
+        val frames = (SAMPLE_RATE * durationSec).toInt().coerceAtLeast(128)
+        val fade = minOf(frames / 8, (SAMPLE_RATE * 0.04f).toInt())
+        val k = (endHz.toDouble() / startHz.toDouble().coerceAtLeast(1.0)).pow(1.0 / durationSec.toDouble())
+        val lnK = ln(k)
+        val out = ShortArray(frames * 2)
+
+        for (i in 0 until frames) {
+            val t = i.toDouble() / SAMPLE_RATE
+            val phase = 2.0 * PI * startHz * (k.pow(t) - 1.0) / lnK
+            val env = when {
+                fade > 1 && i < fade -> (0.5 * (1.0 - cos(PI * i / fade))).toFloat()
+                fade > 1 && i >= frames - fade -> (0.5 * (1.0 - cos(PI * (frames - 1 - i) / fade))).toFloat()
+                else -> 1f
+            }
+            val s = (sin(phase).toFloat() * env * PULSE_AMPLITUDE * 32767f)
+                .roundToInt().coerceIn(-32767, 32767).toShort()
+            out[i * 2] = s
+            out[i * 2 + 1] = s
+        }
+        return out
+    }
+
+    private fun playStereoPcm(pcm: ShortArray) {
+        val byteLen = pcm.size * 2
+        val minBuf = AudioTrack.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(byteLen)
+
+        var track: AudioTrack? = null
+        try {
+            track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minBuf)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+
+            track.write(pcm, 0, pcm.size)
+            track.play()
+            val playMs = ((pcm.size / 2) * 1000L / SAMPLE_RATE) + 30L
+            Thread.sleep(playMs)
+        } catch (e: Exception) {
+            Log.w(TAG, "AudioTrack haptic playback failed: ${e.message}")
+        } finally {
+            try {
+                track?.stop()
+                track?.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+}

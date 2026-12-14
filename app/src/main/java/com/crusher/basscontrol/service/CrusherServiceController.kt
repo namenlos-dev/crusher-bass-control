@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import com.crusher.basscontrol.audio.EngineAnalysisFrame
 import com.crusher.basscontrol.audio.FrequencyBoostEngine
+import com.crusher.basscontrol.audio.HapticPulsePlayer
 import com.crusher.basscontrol.bluetooth.AncMode
 import com.crusher.basscontrol.bluetooth.BluetoothConnectionState
 import com.crusher.basscontrol.bluetooth.CrusherBluetoothManager
@@ -39,6 +40,28 @@ class CrusherServiceController(context: Context) {
     val bluetoothManager = CrusherBluetoothManager(appContext)
     val boostEngine = FrequencyBoostEngine(DefaultPresets.SubbassOnly.config)
     val voskModelManager = VoskModelManager(appContext)
+
+    private val _hapticLabStatus = MutableStateFlow("Smart Priority • 45 Hz")
+    val hapticLabStatus: StateFlow<String> = _hapticLabStatus.asStateFlow()
+
+    private val _hapticTimerRemainingSec = MutableStateFlow(0)
+    val hapticTimerRemainingSec: StateFlow<Int> = _hapticTimerRemainingSec.asStateFlow()
+
+    val hapticPulsePlayer = HapticPulsePlayer(
+        setHapticLevel = { level, force -> bluetoothManager.enqueueLevel(level, force) },
+        onStatusChanged = { msg -> _hapticLabStatus.value = msg }
+    )
+
+    fun startHapticTimer(minutes: Int) {
+        hapticPulsePlayer.startTimer(minutes) { rem ->
+            _hapticTimerRemainingSec.value = rem
+        }
+    }
+
+    fun stopHapticTimer() {
+        hapticPulsePlayer.stopTimer()
+        _hapticTimerRemainingSec.value = 0
+    }
 
     val connectionState: StateFlow<BluetoothConnectionState> = bluetoothManager.connectionState
     val lastSentLevel: StateFlow<Int> = bluetoothManager.lastSentLevel

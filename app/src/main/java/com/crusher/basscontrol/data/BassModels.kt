@@ -75,6 +75,10 @@ data class BassEngineConfig(
     val language: AppLanguage = AppLanguage.SYSTEM,
     val dspBassBoost: Boolean = false,
     val spatial3dEnabled: Boolean = false,
+    val onsetDropBoost: Boolean = false,
+    val hapticStabilizer: Boolean = false,
+    val explosionAftershock: Boolean = false,
+    val notificationHapticsEnabled: Boolean = false,
     val thresholdDb: Float = -32f,               // Master offset / average: -55 dB .. 0 dB
     val autoThresholdSensitivity: Float = 0.45f, // 0f (more bass triggers) .. 1f (only hardest peaks)
     val attackMs: Float = 25f,                   // 5 ms .. 300 ms

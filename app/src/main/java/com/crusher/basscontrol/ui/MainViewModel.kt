@@ -285,6 +285,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         applyConfigUpdate(current.copy(wheelAction = action), presetId = null)
     }
 
+    val hapticLabStatus: StateFlow<String> = controller.hapticLabStatus
+    val hapticTimerRemainingSec: StateFlow<Int> = controller.hapticTimerRemainingSec
+
+    fun isMetronomeRunning(): Boolean = controller.hapticPulsePlayer.isMetronomeRunning
+
+    fun onToggleOnsetDropBoost() {
+        val current = _config.value
+        applyConfigUpdate(current.copy(onsetDropBoost = !current.onsetDropBoost), presetId = _activePresetId.value)
+    }
+
+    fun onToggleHapticStabilizer() {
+        val current = _config.value
+        applyConfigUpdate(current.copy(hapticStabilizer = !current.hapticStabilizer), presetId = _activePresetId.value)
+    }
+
+    fun onToggleExplosionAftershock() {
+        val current = _config.value
+        applyConfigUpdate(current.copy(explosionAftershock = !current.explosionAftershock), presetId = _activePresetId.value)
+    }
+
+    fun onToggleNotificationHaptics(enabled: Boolean) {
+        val current = _config.value
+        applyConfigUpdate(current.copy(notificationHapticsEnabled = enabled), presetId = _activePresetId.value)
+    }
+
+    fun onTriggerHapticPulse(freqHz: Float) {
+        controller.hapticPulsePlayer.triggerPulse(
+            freqHz = freqHz,
+            label = "Pulse ${freqHz.toInt()} Hz"
+        )
+    }
+
+    fun onRunResonanceSweep() {
+        controller.hapticPulsePlayer.runResonanceSweep()
+    }
+
+    fun onRunLrStereoTest(freqHz: Float) {
+        controller.hapticPulsePlayer.runLrStereoTest(freqHz = freqHz)
+    }
+
+    fun onToggleMetronome(bpm: Int, freqHz: Float): Boolean {
+        return if (controller.hapticPulsePlayer.isMetronomeRunning) {
+            controller.hapticPulsePlayer.stopMetronome()
+            false
+        } else {
+            controller.hapticPulsePlayer.startMetronome(bpm = bpm, freqHz = freqHz)
+            true
+        }
+    }
+
+    fun onStartHapticTimer(minutes: Int) = controller.startHapticTimer(minutes)
+    fun onStopHapticTimer() = controller.stopHapticTimer()
+
     fun onSelectLanguage(language: AppLanguage) {
         val current = _config.value
         if (current.language == language) return

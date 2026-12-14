@@ -92,6 +92,10 @@ class BassEngineConfig:
     dsp_bass_boost: bool = False
     spatial_3d_enabled: bool = False
     gaming_mode: bool = False
+    onset_drop_boost: bool = False
+    haptic_stabilizer: bool = False
+    explosion_aftershock: bool = False
+    game_telemetry_enabled: bool = False
     start_at_launch: bool = False
     start_minimized: bool = False
     threshold_db: float = -32.0  # Master offset / average threshold (-55..0 dB)
@@ -120,6 +124,10 @@ class BassEngineConfig:
             "dsp_bass_boost": self.dsp_bass_boost,
             "spatial_3d_enabled": self.spatial_3d_enabled,
             "gaming_mode": self.gaming_mode,
+            "onset_drop_boost": self.onset_drop_boost,
+            "haptic_stabilizer": self.haptic_stabilizer,
+            "explosion_aftershock": self.explosion_aftershock,
+            "game_telemetry_enabled": self.game_telemetry_enabled,
             "start_at_launch": self.start_at_launch,
             "start_minimized": self.start_minimized,
             "threshold_db": self.threshold_db,
@@ -184,6 +192,10 @@ class BassEngineConfig:
             dsp_bass_boost=bool(data.get("dsp_bass_boost", False)),
             spatial_3d_enabled=bool(data.get("spatial_3d_enabled", False)),
             gaming_mode=bool(data.get("gaming_mode", False)),
+            onset_drop_boost=bool(data.get("onset_drop_boost", False)),
+            haptic_stabilizer=bool(data.get("haptic_stabilizer", False)),
+            explosion_aftershock=bool(data.get("explosion_aftershock", False)),
+            game_telemetry_enabled=bool(data.get("game_telemetry_enabled", False)),
             start_at_launch=bool(data.get("start_at_launch", False)),
             start_minimized=bool(data.get("start_minimized", False)),
             threshold_db=base_thr,

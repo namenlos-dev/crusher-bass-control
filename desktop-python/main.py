@@ -43,6 +43,7 @@ from bluetooth_manager import (
     discover_paired_crusher_devices,
 )
 from boost_engine import EngineAnalysisFrame, FrequencyBoostEngine
+from haptic_lab import CS2_GSI_CFG, HapticLabController, TELEMETRY_HOST, TELEMETRY_PORT
 from i18n import get_strings
 from spatial_audio import DesktopSpatialAudioController
 from models import (
@@ -329,6 +330,8 @@ class AppSignals(QObject):
     voice_download_progress = Signal(float)
     voice_command = Signal(object)
     headset_update = Signal(str, object)
+    haptic_status = Signal(str)
+    haptic_timer_tick = Signal(int)
 
 
 class CrusherDesktopWindow(QMainWindow):
@@ -375,6 +378,8 @@ class CrusherDesktopWindow(QMainWindow):
         self.signals.voice_download_progress.connect(self._on_voice_download_progress)
         self.signals.voice_command.connect(self._on_voice_command)
         self.signals.headset_update.connect(self._on_headset_update)
+        self.signals.haptic_status.connect(self._on_haptic_lab_status)
+        self.signals.haptic_timer_tick.connect(self._on_haptic_timer_tick)
 
         self.engine = FrequencyBoostEngine(self.config)
         self.bt = CrusherBluetoothManager(
@@ -382,6 +387,10 @@ class CrusherDesktopWindow(QMainWindow):
             on_level_sent=lambda lvl: self.signals.level_sent.emit(lvl),
             on_wheel_scroll=lambda d: self.signals.wheel_scroll.emit(d),
             on_headset_update=lambda k, v: self.signals.headset_update.emit(k, v),
+        )
+        self.haptic_lab = HapticLabController(
+            set_haptic_level=lambda lvl, force: self.bt.enqueue_level(lvl, force=force) if self.bt.is_connected else None,
+            on_status=lambda msg: self.signals.haptic_status.emit(msg),
         )
         self.audio = SystemAudioCapture(
             on_pcm_frame=self._on_audio_pcm,
@@ -399,6 +408,8 @@ class CrusherDesktopWindow(QMainWindow):
         if self.config.spatial_3d_enabled:
             st = self.spatial_audio.set_enabled(True)
             self.spatial_backend_label = st.backend
+        if self.config.game_telemetry_enabled:
+            self.haptic_lab.start_telemetry_server()
         self._refresh_all_controls()
         self._tick_ui()
 
@@ -889,6 +900,37 @@ class CrusherDesktopWindow(QMainWindow):
 
         lay.addWidget(self.env_sliders_container)
 
+        # Smart Haptics DSP Enhancers (Onset/Drop Boost, Stabilizer, Explosion Aftershock)
+        sh_box = QFrame()
+        sh_box.setObjectName("InnerBox")
+        sh_lay = QVBoxLayout(sh_box)
+        sh_lay.setContentsMargins(12, 10, 12, 10)
+        sh_lay.setSpacing(6)
+        sh_lbl = QLabel("SMART HAPTICS (DSP)")
+        sh_lbl.setObjectName("SectionTitle")
+        sh_lay.addWidget(sh_lbl)
+        sh_row = QHBoxLayout()
+        sh_row.setSpacing(6)
+        self.onset_boost_btn = QPushButton("Onset / Drop")
+        self.onset_boost_btn.setObjectName("Chip")
+        self.onset_boost_btn.setToolTip("Detects sudden kick/drop transients via spectral flux for harder drops")
+        self.onset_boost_btn.clicked.connect(self._on_onset_boost_toggle)
+        sh_row.addWidget(self.onset_boost_btn, 1)
+
+        self.stabilizer_btn = QPushButton("Stabilizer")
+        self.stabilizer_btn.setObjectName("Chip")
+        self.stabilizer_btn.setToolTip("Normalizes haptic punch across quiet and loud tracks")
+        self.stabilizer_btn.clicked.connect(self._on_stabilizer_toggle)
+        sh_row.addWidget(self.stabilizer_btn, 1)
+
+        self.aftershock_btn = QPushButton("Aftershock")
+        self.aftershock_btn.setObjectName("Chip")
+        self.aftershock_btn.setToolTip("Extends a decaying rumble tail after huge sub-bass explosions")
+        self.aftershock_btn.clicked.connect(self._on_aftershock_toggle)
+        sh_row.addWidget(self.aftershock_btn, 1)
+        sh_lay.addLayout(sh_row)
+        lay.addWidget(sh_box)
+
         # Crusher Bass Wheel assignment box (In Development — OFF by default)
         wheel_box = QFrame()
         wheel_box.setObjectName("InnerBox")
@@ -994,6 +1036,110 @@ class CrusherDesktopWindow(QMainWindow):
         self.gaming_mode_btn.toggled.connect(lambda _c: self._on_gaming_mode_toggle())
         gm_row.addWidget(self.gaming_mode_btn, 0, Qt.AlignVCenter)
         lay.addLayout(gm_row)
+
+        lay.addWidget(self._hairline())
+
+        # 4. Haptic Lab: Resonance/L-R Tester, Metronome & Timer, CS2 GSI / Webhook Telemetry
+        hl_title = QLabel("HAPTIC LAB")
+        hl_title.setObjectName("SectionTitle")
+        lay.addWidget(hl_title)
+
+        self.haptic_lab_status_lbl = QLabel("Smart Priority: 45 Hz")
+        self.haptic_lab_status_lbl.setObjectName("Muted")
+        lay.addWidget(self.haptic_lab_status_lbl)
+
+        # 4a. Resonance & L/R Tester
+        freq_row = QHBoxLayout()
+        freq_lbl = QLabel("Test Hz")
+        freq_lbl.setObjectName("Muted")
+        self.test_freq_val_lbl = QLabel("45 Hz")
+        self.test_freq_val_lbl.setStyleSheet("font-family: Consolas; font-weight: 600; color: #E5E7EB; background: transparent;")
+        freq_row.addWidget(freq_lbl, 1)
+        freq_row.addWidget(self.test_freq_val_lbl)
+        lay.addLayout(freq_row)
+
+        self.test_freq_slider = QSlider(Qt.Horizontal)
+        self.test_freq_slider.setRange(20, 120)
+        self.test_freq_slider.setValue(45)
+        self.test_freq_slider.valueChanged.connect(lambda v: self.test_freq_val_lbl.setText(f"{v} Hz"))
+        lay.addWidget(self.test_freq_slider)
+
+        test_btns = QHBoxLayout()
+        test_btns.setSpacing(6)
+        b_pulse = QPushButton("Pulse")
+        b_pulse.setObjectName("Chip")
+        b_pulse.clicked.connect(lambda: self.haptic_lab.trigger_pulse(freq_hz=self.test_freq_slider.value(), label=f"Pulse {self.test_freq_slider.value()} Hz"))
+        b_sweep = QPushButton("Sweep")
+        b_sweep.setObjectName("Chip")
+        b_sweep.setToolTip("20 -> 120 Hz sweep to locate your headset's mechanical resonance peak")
+        b_sweep.clicked.connect(lambda: self.haptic_lab.run_resonance_sweep())
+        b_lr = QPushButton("L / R")
+        b_lr.setObjectName("Chip")
+        b_lr.setToolTip("Tests Left then Right earcup at the selected frequency")
+        b_lr.clicked.connect(lambda: self.haptic_lab.run_lr_stereo_test(freq_hz=self.test_freq_slider.value()))
+        test_btns.addWidget(b_pulse, 1)
+        test_btns.addWidget(b_sweep, 1)
+        test_btns.addWidget(b_lr, 1)
+        lay.addLayout(test_btns)
+
+        # 4b. Haptic Metronome & Countdown Timer
+        metro_row = QHBoxLayout()
+        metro_row.setSpacing(6)
+        self.metro_bpm_lbl = QLabel("100 BPM")
+        self.metro_bpm_lbl.setStyleSheet("font-family: Consolas; font-size: 11.5px; color: #D1D5DB; background: transparent;")
+        self.metro_slider = QSlider(Qt.Horizontal)
+        self.metro_slider.setRange(40, 180)
+        self.metro_slider.setValue(100)
+        self.metro_slider.valueChanged.connect(lambda v: self.metro_bpm_lbl.setText(f"{v} BPM"))
+        self.metro_btn = QPushButton("Metronome")
+        self.metro_btn.setObjectName("Chip")
+        self.metro_btn.clicked.connect(self._on_metronome_toggle)
+        metro_row.addWidget(self.metro_bpm_lbl)
+        metro_row.addWidget(self.metro_slider, 1)
+        metro_row.addWidget(self.metro_btn)
+        lay.addLayout(metro_row)
+
+        timer_row = QHBoxLayout()
+        timer_row.setSpacing(5)
+        self.timer_lbl = QLabel("Timer:")
+        self.timer_lbl.setObjectName("Muted")
+        timer_row.addWidget(self.timer_lbl)
+        for mins in (1, 5, 10, 25):
+            tb = QPushButton(f"{mins}m")
+            tb.setObjectName("Chip")
+            tb.clicked.connect(lambda _=False, m=mins: self.haptic_lab.start_timer(m, on_tick=lambda rem: self.signals.haptic_timer_tick.emit(rem)))
+            timer_row.addWidget(tb)
+        tb_stop = QPushButton("×")
+        tb_stop.setObjectName("Chip")
+        tb_stop.setToolTip("Stop timer")
+        tb_stop.clicked.connect(self._on_stop_haptic_timer)
+        timer_row.addWidget(tb_stop)
+        lay.addLayout(timer_row)
+
+        lay.addWidget(self._hairline())
+
+        # 4c. Game Telemetry (CS2 GSI + Generic Local Webhook)
+        tel_row = QHBoxLayout()
+        tel_row.setSpacing(10)
+        tel_text = QVBoxLayout()
+        tel_text.setSpacing(2)
+        tel_title = QLabel("Game Telemetry (CS2 / Webhook)")
+        tel_title.setStyleSheet("font-weight: 600; font-size: 12px; color: #F3F4F6; background: transparent;")
+        tel_desc = QLabel(f"http://{TELEMETRY_HOST}:{TELEMETRY_PORT} (/cs2, /haptic/pulse)")
+        tel_desc.setObjectName("Muted")
+        tel_desc.setWordWrap(True)
+        tel_text.addWidget(tel_title)
+        tel_text.addWidget(tel_desc)
+        tel_row.addLayout(tel_text, 1)
+        self.telemetry_btn = ToggleSwitch(self.config.game_telemetry_enabled)
+        self.telemetry_btn.toggled.connect(lambda _c: self._on_telemetry_toggle())
+        tel_row.addWidget(self.telemetry_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(tel_row)
+
+        copy_cfg_btn = QPushButton("Copy CS2 GSI .cfg")
+        copy_cfg_btn.setObjectName("Chip")
+        copy_cfg_btn.clicked.connect(self._on_copy_cs2_cfg)
+        lay.addWidget(copy_cfg_btn)
 
         return card
 
@@ -1704,6 +1850,60 @@ class CrusherDesktopWindow(QMainWindow):
         self.config.gaming_mode = not self.config.gaming_mode
         self._commit_config()
 
+    def _on_onset_boost_toggle(self) -> None:
+        self.config.onset_drop_boost = not self.config.onset_drop_boost
+        self._commit_config()
+
+    def _on_stabilizer_toggle(self) -> None:
+        self.config.haptic_stabilizer = not self.config.haptic_stabilizer
+        self._commit_config()
+
+    def _on_aftershock_toggle(self) -> None:
+        self.config.explosion_aftershock = not self.config.explosion_aftershock
+        self._commit_config()
+
+    def _on_metronome_toggle(self) -> None:
+        if self.haptic_lab.is_metronome_running:
+            self.haptic_lab.stop_metronome()
+            self.metro_btn.setProperty("selectedOrange", False)
+        else:
+            self.haptic_lab.start_metronome(
+                bpm=self.metro_slider.value(),
+                freq_hz=self.test_freq_slider.value(),
+            )
+            self.metro_btn.setProperty("selectedOrange", True)
+        self.metro_btn.style().unpolish(self.metro_btn)
+        self.metro_btn.style().polish(self.metro_btn)
+
+    def _on_stop_haptic_timer(self) -> None:
+        self.haptic_lab.stop_timer()
+        self.timer_lbl.setText("Timer:")
+
+    def _on_haptic_timer_tick(self, remaining_sec: int) -> None:
+        if remaining_sec <= 0:
+            self.timer_lbl.setText("Timer: 0:00")
+        else:
+            m, sec = divmod(remaining_sec, 60)
+            self.timer_lbl.setText(f"{m}:{sec:02d}")
+
+    def _on_haptic_lab_status(self, msg: str) -> None:
+        self.haptic_lab_status_lbl.setText(msg)
+
+    def _on_telemetry_toggle(self) -> None:
+        desired = not self.config.game_telemetry_enabled
+        if desired:
+            ok = self.haptic_lab.start_telemetry_server()
+            self.config.game_telemetry_enabled = ok
+        else:
+            self.haptic_lab.stop_telemetry_server()
+            self.config.game_telemetry_enabled = False
+            self.haptic_lab_status_lbl.setText("Telemetry gestoppt")
+        self._commit_config()
+
+    def _on_copy_cs2_cfg(self) -> None:
+        QApplication.clipboard().setText(CS2_GSI_CFG)
+        self.haptic_lab_status_lbl.setText("gamestate_integration_crusher.cfg kopiert!")
+
     def _on_start_at_launch_toggle(self) -> None:
         desired = not self.config.start_at_launch
         ok = set_autostart(desired, minimized=self.config.start_minimized)
@@ -1861,7 +2061,7 @@ class CrusherDesktopWindow(QMainWindow):
     def _on_audio_pcm(self, mono_samples, sample_rate: int, ts_ms: float) -> None:
         frame = self.engine.process_pcm(mono_samples, sample_rate, ts_ms)
         self.latest_frame = frame
-        if not self.is_paused and self.bt.is_connected:
+        if not self.is_paused and self.bt.is_connected and not self.haptic_lab.is_override_active:
             self.bt.enqueue_level(frame.target_level)
 
     def _on_bt_state(self, status: str, detail: str) -> None:
@@ -2289,10 +2489,21 @@ class CrusherDesktopWindow(QMainWindow):
         else:
             self.meta_mode_val.setText("Manual")
 
-        # Extras toggles (DSP Bass Boost, 3D Sound & Gaming Mode)
+        # Extras toggles (DSP Bass Boost, 3D Sound, Gaming Mode & Telemetry)
         self.dsp_boost_btn.setChecked(self.config.dsp_bass_boost)
         self.spatial_3d_btn.setChecked(self.config.spatial_3d_enabled)
         self.gaming_mode_btn.setChecked(self.config.gaming_mode)
+        self.telemetry_btn.setChecked(self.config.game_telemetry_enabled)
+
+        # Smart Haptics DSP chips
+        for btn, active in (
+            (self.onset_boost_btn, self.config.onset_drop_boost),
+            (self.stabilizer_btn, self.config.haptic_stabilizer),
+            (self.aftershock_btn, self.config.explosion_aftershock),
+        ):
+            btn.setProperty("selectedOrange", active)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
 
         # App toggles (Start at Launch & Open Minimized)
         self.start_launch_btn.setChecked(self.config.start_at_launch)
@@ -2317,6 +2528,7 @@ class CrusherDesktopWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._ui_timer.stop()
         self._auto_connect_timer.stop()
+        self.haptic_lab.shutdown()
         self.audio.stop()
         self._stop_voice_pipeline()
         self.spatial_audio.cleanup()

@@ -463,6 +463,7 @@ class CrusherForegroundService : Service() {
                 }
 
                 if (!controller.isPaused.value &&
+                    !controller.hapticPulsePlayer.isOverrideActive &&
                     controller.connectionState.value is BluetoothConnectionState.Connected
                 ) {
                     controller.bluetoothManager.enqueueLevel(frame.targetLevel)

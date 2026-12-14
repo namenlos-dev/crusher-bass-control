@@ -516,6 +516,11 @@ class FrequencyBoostEngine:
         self._full_auto = _FullAutoSignatureAdapter()
         self._envelope = 0.0
         self._last_ts_ms = -1.0
+        self._prev_bass_dbs: Optional[np.ndarray] = None
+        self._flux_ema = 0.0
+        self._stabilizer_peak_ema = 75.0
+        self._aftershock_level = 0.0
+        self._aftershock_ts_ms = -1.0
         self._display_freqs = np.linspace(SPECTRUM_MIN_HZ, SPECTRUM_MAX_HZ, DISPLAY_BIN_COUNT, dtype=np.float32)
         self._control_freqs = np.array(DEFAULT_CONTROL_FREQUENCIES_HZ, dtype=np.float32)
 
@@ -531,6 +536,11 @@ class FrequencyBoostEngine:
         with self._lock:
             self._envelope = 0.0
             self._last_ts_ms = -1.0
+            self._prev_bass_dbs = None
+            self._flux_ema = 0.0
+            self._stabilizer_peak_ema = 75.0
+            self._aftershock_level = 0.0
+            self._aftershock_ts_ms = -1.0
             self._threshold_ctrl.reset()
             self._full_auto.reset()
 
@@ -735,6 +745,48 @@ class FrequencyBoostEngine:
 
             mean_active = (weighted_sum / active_count) if active_count > 0 else 0.0
             raw_target = max(0.0, min(100.0, (max_weighted * 0.85 + mean_active * 0.15) * dsp_scale))
+
+            # 3. Optional Smart Haptic DSP Enhancers
+            # 3a. Positive bass spectral flux (20-105 Hz) for Onset/Drop Boost & Explosion Aftershock
+            bass_slice = band_dbs[:8]
+            pos_flux = 0.0
+            if self._prev_bass_dbs is not None:
+                diff = bass_slice - self._prev_bass_dbs
+                pos_flux = float(np.mean(np.maximum(0.0, diff)))
+            self._prev_bass_dbs = bass_slice.copy()
+            self._flux_ema = self._flux_ema * 0.88 + pos_flux * 0.12
+
+            if cfg.onset_drop_boost and raw_target > 5.0:
+                # Sudden drop/kick transient above rolling flux baseline gets instant punch boost
+                flux_spike = max(0.0, pos_flux - self._flux_ema * 1.15)
+                if flux_spike > 1.8:
+                    raw_target = min(100.0, raw_target + min(22.0, flux_spike * 3.2))
+                elif pos_flux < 0.6 and raw_target < 65.0:
+                    # Slightly restrain flat sustained build-up so the real drop hits harder
+                    raw_target *= 0.90
+
+            if cfg.haptic_stabilizer and raw_target > 6.0:
+                # Track rolling active peak and normalize toward ~88% target punch (0.75x .. 1.45x)
+                if raw_target > self._stabilizer_peak_ema:
+                    self._stabilizer_peak_ema = self._stabilizer_peak_ema * 0.85 + raw_target * 0.15
+                else:
+                    self._stabilizer_peak_ema = self._stabilizer_peak_ema * 0.992 + raw_target * 0.008
+                stab_gain = max(0.75, min(1.45, 88.0 / max(30.0, self._stabilizer_peak_ema)))
+                raw_target = min(100.0, raw_target * stab_gain)
+
+            if cfg.explosion_aftershock:
+                # Huge sub-bass (20-55 Hz) impact triggers a ~450 ms decaying aftershock tail
+                sub_peak_db = float(np.max(band_dbs[:5]))
+                if raw_target >= 76.0 and sub_peak_db > -14.0 and pos_flux >= 2.2:
+                    self._aftershock_level = max(self._aftershock_level, min(92.0, raw_target * 0.92))
+                    self._aftershock_ts_ms = timestamp_ms
+                elif self._aftershock_level > 1.0 and self._aftershock_ts_ms >= 0.0:
+                    dt_after = max(1.0, min(250.0, timestamp_ms - self._aftershock_ts_ms))
+                    self._aftershock_ts_ms = timestamp_ms
+                    self._aftershock_level *= math.exp(-dt_after / 420.0)
+                    if self._aftershock_level < 2.0:
+                        self._aftershock_level = 0.0
+                raw_target = max(raw_target, self._aftershock_level)
 
             smoothed = self._apply_envelope(raw_target, timestamp_ms, eff_attack, eff_release)
             return EngineAnalysisFrame(

@@ -695,6 +695,12 @@ class FrequencyBoostEngine(
     private val binFreqsBuf = FloatArray(DISPLAY_BIN_COUNT) { i -> BassEngineConfig.SPECTRUM_MIN_HZ + i * 5f }
     private val binDbsBuf = FloatArray(DISPLAY_BIN_COUNT)
     private val bandDbsBuf = FloatArray(DEFAULT_CONTROL_FREQUENCIES_HZ.size)
+    private val prevBassDbsBuf = FloatArray(8) { BassEngineConfig.MIN_DB }
+    private var hasPrevBassDbs = false
+    private var fluxEma = 0f
+    private var stabilizerPeakEma = 75f
+    private var aftershockLevel = 0f
+    private var aftershockTsMs = -1L
 
     fun updateConfig(newConfig: BassEngineConfig) {
         config = newConfig.copy(
@@ -708,6 +714,11 @@ class FrequencyBoostEngine(
     fun resetEnvelope() {
         envelopeValue = 0f
         lastTimestampMs = -1L
+        hasPrevBassDbs = false
+        fluxEma = 0f
+        stabilizerPeakEma = 75f
+        aftershockLevel = 0f
+        aftershockTsMs = -1L
         thresholdController.reset()
         fullAutoAdapter.reset()
     }
@@ -964,7 +975,61 @@ class FrequencyBoostEngine(
         } else {
             effectiveReleaseMs
         }
-        val rawTarget = ((maxWeightedLevel * 0.85f + meanActive * 0.15f) * dspScale).coerceIn(0f, 100f)
+        var rawTarget = ((maxWeightedLevel * 0.85f + meanActive * 0.15f) * dspScale).coerceIn(0f, 100f)
+
+        // 4. Optional Smart Haptic DSP Enhancers (zero per-frame allocations)
+        val bassLimit = minOf(8, bandDbs.size)
+        var posFlux = 0f
+        if (hasPrevBassDbs) {
+            var fluxSum = 0f
+            for (b in 0 until bassLimit) {
+                val diff = bandDbs[b] - prevBassDbsBuf[b]
+                if (diff > 0f) fluxSum += diff
+            }
+            posFlux = fluxSum / bassLimit
+        }
+        for (b in 0 until bassLimit) {
+            prevBassDbsBuf[b] = bandDbs[b]
+        }
+        hasPrevBassDbs = true
+        fluxEma = fluxEma * 0.88f + posFlux * 0.12f
+
+        if (currentConfig.onsetDropBoost && rawTarget > 5f) {
+            val fluxSpike = (posFlux - fluxEma * 1.15f).coerceAtLeast(0f)
+            if (fluxSpike > 1.8f) {
+                rawTarget = (rawTarget + (fluxSpike * 3.2f).coerceAtMost(22f)).coerceAtMost(100f)
+            } else if (posFlux < 0.6f && rawTarget < 65f) {
+                rawTarget *= 0.90f
+            }
+        }
+
+        if (currentConfig.hapticStabilizer && rawTarget > 6f) {
+            stabilizerPeakEma = if (rawTarget > stabilizerPeakEma) {
+                stabilizerPeakEma * 0.85f + rawTarget * 0.15f
+            } else {
+                stabilizerPeakEma * 0.992f + rawTarget * 0.008f
+            }
+            val stabGain = (88f / stabilizerPeakEma.coerceAtLeast(30f)).coerceIn(0.75f, 1.45f)
+            rawTarget = (rawTarget * stabGain).coerceAtMost(100f)
+        }
+
+        if (currentConfig.explosionAftershock) {
+            var subPeakDb = BassEngineConfig.MIN_DB
+            val subCount = minOf(5, bandDbs.size)
+            for (b in 0 until subCount) {
+                if (bandDbs[b] > subPeakDb) subPeakDb = bandDbs[b]
+            }
+            if (rawTarget >= 76f && subPeakDb > -14f && posFlux >= 2.2f) {
+                aftershockLevel = maxOf(aftershockLevel, (rawTarget * 0.92f).coerceAtMost(92f))
+                aftershockTsMs = timestampMs
+            } else if (aftershockLevel > 1f && aftershockTsMs >= 0L) {
+                val dtAfter = (timestampMs - aftershockTsMs).coerceIn(1L, 250L).toFloat()
+                aftershockTsMs = timestampMs
+                aftershockLevel *= exp(-dtAfter / 420f)
+                if (aftershockLevel < 2f) aftershockLevel = 0f
+            }
+            rawTarget = maxOf(rawTarget, aftershockLevel)
+        }
 
         val smoothed = applyEnvelope(rawTarget, timestampMs, effectiveAttackMs, finalReleaseMs)
         val outputInt = smoothed.roundToInt().coerceIn(0, 100)

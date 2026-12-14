@@ -100,6 +100,7 @@ import com.crusher.basscontrol.data.BassPreset
 import com.crusher.basscontrol.data.CrusherWheelAction
 import com.crusher.basscontrol.data.CustomEqPreset
 import com.crusher.basscontrol.data.ThresholdMode
+import com.crusher.basscontrol.service.CrusherNotificationListener
 import com.crusher.basscontrol.ui.components.CrusherPermissions
 import com.crusher.basscontrol.ui.components.PermissionRequestCard
 import com.crusher.basscontrol.ui.components.SpectrumCurveEditorCard
@@ -123,6 +124,8 @@ fun CrusherMainScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val hapticLabStatus by viewModel.hapticLabStatus.collectAsStateWithLifecycle()
+    val hapticTimerRemainingSec by viewModel.hapticTimerRemainingSec.collectAsStateWithLifecycle()
     val strings = remember(state.config.language) { AppStrings.forLanguage(state.config.language) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -478,7 +481,10 @@ fun CrusherMainScreen(
                     onAutoSensitivityChange = viewModel::onUpdateAutoSensitivity,
                     onThresholdChange = viewModel::onUpdateThresholdDb,
                     onAttackChange = viewModel::onUpdateAttackMs,
-                    onReleaseChange = viewModel::onUpdateReleaseMs
+                    onReleaseChange = viewModel::onUpdateReleaseMs,
+                    onToggleOnsetDropBoost = viewModel::onToggleOnsetDropBoost,
+                    onToggleHapticStabilizer = viewModel::onToggleHapticStabilizer,
+                    onToggleExplosionAftershock = viewModel::onToggleExplosionAftershock
                 )
                 PresetsCard(
                     presets = state.presets,
@@ -542,6 +548,28 @@ fun CrusherMainScreen(
                         runCatching {
                             context.startActivity(
                                 Intent(Settings.ACTION_SOUND_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }
+                )
+                HapticLabCard(
+                    statusText = hapticLabStatus,
+                    timerRemainingSec = hapticTimerRemainingSec,
+                    notificationHapticsEnabled = state.config.notificationHapticsEnabled,
+                    notificationAccessGranted = CrusherNotificationListener.isPermissionGranted(context),
+                    isMetronomeInitiallyRunning = viewModel.isMetronomeRunning(),
+                    onTriggerPulse = viewModel::onTriggerHapticPulse,
+                    onRunSweep = viewModel::onRunResonanceSweep,
+                    onRunLrTest = viewModel::onRunLrStereoTest,
+                    onToggleMetronome = viewModel::onToggleMetronome,
+                    onStartTimer = viewModel::onStartHapticTimer,
+                    onStopTimer = viewModel::onStopHapticTimer,
+                    onToggleNotificationHaptics = viewModel::onToggleNotificationHaptics,
+                    onOpenNotificationAccess = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             )
                         }
                     }
@@ -905,7 +933,10 @@ private fun FineTuningCard(
     onAutoSensitivityChange: (Float) -> Unit,
     onThresholdChange: (Float) -> Unit,
     onAttackChange: (Float) -> Unit,
-    onReleaseChange: (Float) -> Unit
+    onReleaseChange: (Float) -> Unit,
+    onToggleOnsetDropBoost: () -> Unit,
+    onToggleHapticStabilizer: () -> Unit,
+    onToggleExplosionAftershock: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1153,6 +1184,61 @@ private fun FineTuningCard(
                 accentColor = CrusherColors.AccentOrange,
                 onValueChange = onReleaseChange
             )
+        }
+
+        // Smart Haptics DSP Enhancers (Onset/Drop Boost, Stabilizer, Explosion Aftershock)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CrusherColors.SurfaceElevated)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "SMART HAPTICS (DSP)",
+                style = MaterialTheme.typography.labelSmall,
+                color = CrusherColors.TextMuted,
+                letterSpacing = 1.sp
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val smartToggles = listOf(
+                    Triple("Onset / Drop", config.onsetDropBoost, onToggleOnsetDropBoost),
+                    Triple("Stabilizer", config.hapticStabilizer, onToggleHapticStabilizer),
+                    Triple("Aftershock", config.explosionAftershock, onToggleExplosionAftershock)
+                )
+                smartToggles.forEach { (label, active, onClick) ->
+                    FilterChip(
+                        selected = active,
+                        onClick = onClick,
+                        label = {
+                            Text(
+                                text = label,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = CrusherColors.Surface,
+                            labelColor = CrusherColors.TextSecondary,
+                            selectedContainerColor = CrusherColors.AccentOrangeSoft,
+                            selectedLabelColor = Color.White
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = active,
+                            borderColor = CrusherColors.Border,
+                            selectedBorderColor = CrusherColors.AccentOrange
+                        )
+                    )
+                }
+            }
         }
 
         // Crusher Bass Wheel (Headset Hardware Rotor) Assignment — In Development, OFF by default
@@ -1786,6 +1872,209 @@ private fun ExtrasCard(
             color = CrusherColors.TextMuted,
             lineHeight = 14.sp
         )
+    }
+}
+
+@Composable
+private fun HapticLabCard(
+    statusText: String,
+    timerRemainingSec: Int,
+    notificationHapticsEnabled: Boolean,
+    notificationAccessGranted: Boolean,
+    isMetronomeInitiallyRunning: Boolean,
+    onTriggerPulse: (Float) -> Unit,
+    onRunSweep: () -> Unit,
+    onRunLrTest: (Float) -> Unit,
+    onToggleMetronome: (Int, Float) -> Boolean,
+    onStartTimer: (Int) -> Unit,
+    onStopTimer: () -> Unit,
+    onToggleNotificationHaptics: (Boolean) -> Unit,
+    onOpenNotificationAccess: () -> Unit
+) {
+    var testFreqHz by remember { mutableStateOf(45f) }
+    var metroBpm by remember { mutableStateOf(100f) }
+    var metroRunning by remember { mutableStateOf(isMetronomeInitiallyRunning) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(CrusherColors.Surface)
+            .border(1.dp, CrusherColors.Border, RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "HAPTIC LAB",
+                style = MaterialTheme.typography.labelSmall,
+                color = CrusherColors.TextMuted,
+                letterSpacing = 1.2.sp
+            )
+            Text(
+                text = statusText,
+                fontSize = 11.sp,
+                color = CrusherColors.AccentBlue,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // 1. Resonance & L/R Stereo Tester
+        TuningSliderRow(
+            label = "Test-Frequenz (Resonanz / L-R)",
+            valueText = "${testFreqHz.roundToInt()} Hz",
+            value = testFreqHz,
+            valueRange = 20f..120f,
+            accentColor = CrusherColors.AccentOrange,
+            onValueChange = { testFreqHz = it }
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { onTriggerPulse(testFreqHz) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text("Pulse", fontSize = 12.sp, color = CrusherColors.TextPrimary, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = onRunSweep,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text("Sweep", fontSize = 12.sp, color = CrusherColors.TextPrimary, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { onRunLrTest(testFreqHz) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text("L / R", fontSize = 12.sp, color = CrusherColors.TextPrimary, maxLines = 1)
+            }
+        }
+
+        // 2. Haptic Metronome & Countdown Timer
+        TuningSliderRow(
+            label = "Haptik-Metronom",
+            valueText = "${metroBpm.roundToInt()} BPM",
+            value = metroBpm,
+            valueRange = 40f..180f,
+            accentColor = CrusherColors.AccentBlue,
+            onValueChange = { metroBpm = it }
+        )
+        Button(
+            onClick = { metroRunning = onToggleMetronome(metroBpm.roundToInt(), testFreqHz) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (metroRunning) CrusherColors.AccentOrange else CrusherColors.SurfaceElevated,
+                contentColor = Color.White
+            )
+        ) {
+            Text(
+                text = if (metroRunning) "Metronom stoppen" else "Metronom starten (${metroBpm.roundToInt()} BPM)",
+                fontSize = 12.sp
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val timerText = if (timerRemainingSec > 0) {
+                val m = timerRemainingSec / 60
+                val s = timerRemainingSec % 60
+                "Timer %d:%02d".format(m, s)
+            } else {
+                "Timer:"
+            }
+            Text(
+                text = timerText,
+                fontSize = 11.5.sp,
+                color = if (timerRemainingSec > 0) CrusherColors.AccentOrange else CrusherColors.TextSecondary
+            )
+            listOf(1, 5, 10, 25).forEach { mins ->
+                FilterChip(
+                    selected = false,
+                    onClick = { onStartTimer(mins) },
+                    label = { Text("${mins}m", fontSize = 11.sp) }
+                )
+            }
+            if (timerRemainingSec > 0) {
+                FilterChip(
+                    selected = true,
+                    onClick = onStopTimer,
+                    label = { Text("Stop", fontSize = 11.sp) }
+                )
+            }
+        }
+
+        // 3. Notification Haptics (Android NotificationListenerService + 4s anti-spam cooldown)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CrusherColors.SurfaceElevated)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Notification Haptics",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CrusherColors.TextPrimary
+                )
+                Text(
+                    text = if (notificationAccessGranted) {
+                        "45 Hz Doppel-Impuls bei Benachrichtigungen (4s Cooldown)"
+                    } else {
+                        "Benachrichtigungszugriff erforderlich (1× aktivieren)"
+                    },
+                    fontSize = 11.sp,
+                    color = CrusherColors.TextSecondary,
+                    lineHeight = 14.sp
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = notificationHapticsEnabled,
+                onCheckedChange = onToggleNotificationHaptics,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = CrusherColors.AccentOrange
+                )
+            )
+        }
+
+        if (!notificationAccessGranted) {
+            OutlinedButton(
+                onClick = onOpenNotificationAccess,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    text = "Benachrichtigungszugriff öffnen",
+                    fontSize = 12.sp,
+                    color = CrusherColors.TextPrimary
+                )
+            }
+        }
     }
 }
 
