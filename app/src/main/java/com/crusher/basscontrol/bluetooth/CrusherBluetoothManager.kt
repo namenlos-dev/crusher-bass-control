@@ -87,6 +87,7 @@ class CrusherBluetoothManager(
 
     private var readerJob: Job? = null
     private var writerJob: Job? = null
+    private var batteryPollJob: Job? = null
 
     // Non-blocking command channels: priority commands (init/pause/query) + conflated latest level
     private val rawCommandChannel = Channel<QueuedCommand.Raw>(capacity = Channel.UNLIMITED)
@@ -727,6 +728,22 @@ class CrusherBluetoothManager(
                     }
                 }
             }
+            lower.startsWith("model:") -> {
+                val v = line.substringAfter(":").trim()
+                if (v.isNotEmpty()) _headsetSettings.value = _headsetSettings.value.copy(modelName = v)
+            }
+            lower.startsWith("fwv:") -> {
+                val v = line.substringAfter(":").trim()
+                if (v.isNotEmpty()) _headsetSettings.value = _headsetSettings.value.copy(firmwareVersion = v)
+            }
+            lower.startsWith("chip:") -> {
+                val v = line.substringAfter(":").trim().uppercase()
+                if (v.isNotEmpty()) _headsetSettings.value = _headsetSettings.value.copy(chipName = v)
+            }
+            lower.startsWith("sn:") -> {
+                val v = line.substringAfter(":").trim()
+                if (v.isNotEmpty()) _headsetSettings.value = _headsetSettings.value.copy(serialNumber = v)
+            }
         }
     }
 
@@ -770,7 +787,11 @@ class CrusherBluetoothManager(
         }
     }
 
-    private suspend fun sendRaceCommand(packet: ByteArray, readResponse: Boolean = true): ByteArray? = raceMutex.withLock {
+    private suspend fun sendRaceCommand(
+        packet: ByteArray,
+        readResponse: Boolean = true,
+        waitForBatteryIndication: Boolean = false
+    ): ByteArray? = raceMutex.withLock {
         withContext(Dispatchers.IO) {
             if (raceSocket?.isConnected != true) {
                 val device = connectedDevice ?: return@withContext null
@@ -798,16 +819,24 @@ class CrusherBluetoothManager(
                 out.flush()
                 if (!readResponse) return@withContext ByteArray(0)
 
-                val deadline = System.currentTimeMillis() + 600L
+                val deadline = System.currentTimeMillis() + 650L
                 val buf = ByteArray(256)
+                val acc = java.io.ByteArrayOutputStream()
                 while (System.currentTimeMillis() < deadline) {
                     if (inp.available() > 0) {
                         val n = inp.read(buf)
-                        if (n > 0) return@withContext buf.copyOf(n)
+                        if (n > 0) {
+                            acc.write(buf, 0, n)
+                            val collected = acc.toByteArray()
+                            if (!waitForBatteryIndication || CrusherProtocol.parseRaceBatteryPercent(collected) != null) {
+                                return@withContext collected
+                            }
+                        }
                     }
                     delay(15L)
                 }
-                null
+                val finalBytes = acc.toByteArray()
+                if (finalBytes.isNotEmpty()) finalBytes else null
             } catch (e: IOException) {
                 Log.w(TAG, "RACE I/O error: ${e.message}")
                 closeRaceSocketInternal()
@@ -901,9 +930,25 @@ class CrusherBluetoothManager(
         }
     }
 
+    suspend fun queryBatteryPercent() {
+        if (_connectionState.value !is BluetoothConnectionState.Connected) return
+        sendRaceCommand(
+            CrusherProtocol.raceQueryBattery(),
+            readResponse = true,
+            waitForBatteryIndication = true
+        )?.let { resp ->
+            CrusherProtocol.parseRaceBatteryPercent(resp)?.let { pct ->
+                _headsetSettings.value = _headsetSettings.value.copy(batteryPercent = pct)
+                Log.d(TAG, "Headset battery: $pct%")
+            }
+        }
+    }
+
     suspend fun queryHeadsetSettings() {
         if (_connectionState.value !is BluetoothConnectionState.Connected) return
+        rawCommandChannel.trySend(QueuedCommand.Raw(CrusherProtocol.cmdQueryDevInfo()))
         if (ensureRaceSocket()) {
+            queryBatteryPercent()
             sendRaceCommand(CrusherProtocol.raceQueryEqPreset(), readResponse = true)?.let { resp ->
                 CrusherProtocol.parseRaceEqPresetIndex(resp)?.let { idx ->
                     DeviceEqPreset.fromRaceIndex(idx)?.let { preset ->
@@ -919,6 +964,13 @@ class CrusherBluetoothManager(
             sendRaceCommand(CrusherProtocol.raceQueryMultipoint(), readResponse = true)?.let { resp ->
                 CrusherProtocol.parseRaceMultipointEnabled(resp)?.let { mp ->
                     _headsetSettings.value = _headsetSettings.value.copy(multipointEnabled = mp)
+                }
+            }
+            batteryPollJob?.cancel()
+            batteryPollJob = scope.launch {
+                while (isActive && _connectionState.value is BluetoothConnectionState.Connected) {
+                    delay(60_000L)
+                    queryBatteryPercent()
                 }
             }
         }
@@ -947,10 +999,13 @@ class CrusherBluetoothManager(
     private fun closeSocketInternal() {
         stopVoiceStreamInternal(sendStopCommand = false)
         closeRaceSocketInternal()
+        batteryPollJob?.cancel()
+        batteryPollJob = null
         writerJob?.cancel()
         writerJob = null
         readerJob?.cancel()
         readerJob = null
+        _headsetSettings.value = _headsetSettings.value.copy(batteryPercent = null)
 
         while (rawCommandChannel.tryReceive().isSuccess) {
             // drain stale queued commands from dead connection

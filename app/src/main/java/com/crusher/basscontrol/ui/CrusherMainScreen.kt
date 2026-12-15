@@ -285,6 +285,7 @@ fun CrusherMainScreen(
                 HeaderCard(
                     connectionState = state.connectionState,
                     lastSentLevel = state.lastSentLevel,
+                    headsetSettings = state.headsetSettings,
                     isServiceRunning = state.isServiceRunning,
                     isPaused = state.isPaused,
                     hasAllPermissions = missingPermissions.isEmpty(),
@@ -450,6 +451,12 @@ fun CrusherMainScreen(
                 } else {
                     state.config.controlPoints
                 }
+                // Live Bass Level Indicator inside Bass Control tab
+                LiveBassLevelBarCard(
+                    lastSentLevel = state.lastSentLevel,
+                    isPaused = state.isPaused,
+                    isConnected = isConn
+                )
                 SpectrumCurveEditorCard(
                     spectrum = state.latestFrame.displaySpectrum,
                     controlPoints = activeControlPoints,
@@ -635,9 +642,64 @@ fun CrusherMainScreen(
 }
 
 @Composable
+private fun LiveBassLevelBarCard(
+    lastSentLevel: Int,
+    isPaused: Boolean,
+    isConnected: Boolean
+) {
+    val animatedFraction by animateFloatAsState(
+        targetValue = (lastSentLevel / 100f).coerceIn(0f, 1f),
+        label = "bassTabLevel"
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(CrusherColors.Surface)
+            .border(1.dp, CrusherColors.Border, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "HAPTIK-BASS OUTPUT",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.1.sp,
+                color = CrusherColors.TextMuted
+            )
+            Text(
+                text = when {
+                    !isConnected -> "Getrennt"
+                    isPaused -> "Pausiert • 0 / 100"
+                    else -> "$lastSentLevel / 100"
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isConnected && !isPaused) CrusherColors.AccentOrange else CrusherColors.TextSecondary
+            )
+        }
+        LinearProgressIndicator(
+            progress = { if (isConnected && !isPaused) animatedFraction else 0f },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(7.dp)
+                .clip(RoundedCornerShape(4.dp)),
+            color = CrusherColors.AccentOrange,
+            trackColor = CrusherColors.SurfaceElevated
+        )
+    }
+}
+
+@Composable
 private fun HeaderCard(
     connectionState: BluetoothConnectionState,
     lastSentLevel: Int,
+    headsetSettings: HeadsetSettingsState,
     isServiceRunning: Boolean,
     isPaused: Boolean,
     hasAllPermissions: Boolean,
@@ -664,6 +726,17 @@ private fun HeaderCard(
         targetValue = (lastSentLevel / 100f).coerceIn(0f, 1f),
         label = "levelFraction"
     )
+    val batteryPct = headsetSettings.batteryPercent
+    val animatedBatteryFraction by animateFloatAsState(
+        targetValue = ((batteryPct ?: 0) / 100f).coerceIn(0f, 1f),
+        label = "batteryFraction"
+    )
+    val batteryColor = when {
+        batteryPct == null -> CrusherColors.TextMuted
+        batteryPct <= 15 -> Color(0xFFFF5252)
+        batteryPct <= 30 -> CrusherColors.ThresholdAmber
+        else -> CrusherColors.ConnectedGreen
+    }
 
     val isConnectedOrConnecting = connectionState is BluetoothConnectionState.Connected ||
         connectionState is BluetoothConnectionState.Connecting ||
@@ -762,7 +835,7 @@ private fun HeaderCard(
                     }
                 }
 
-                // Circular Haptic Level Ring Gauge (EVO Companion style)
+                // Circular Battery Percentage Ring Gauge (EVO Companion style)
                 Box(
                     modifier = Modifier.size(64.dp),
                     contentAlignment = Alignment.Center
@@ -776,11 +849,11 @@ private fun HeaderCard(
                             useCenter = false,
                             style = Stroke(width = stroke, cap = StrokeCap.Round)
                         )
-                        if (animatedLevelFraction > 0.01f) {
+                        if (batteryPct != null && animatedBatteryFraction > 0.01f) {
                             drawArc(
-                                color = CrusherColors.AccentOrange,
+                                color = batteryColor,
                                 startAngle = -90f,
-                                sweepAngle = 360f * animatedLevelFraction,
+                                sweepAngle = 360f * animatedBatteryFraction,
                                 useCenter = false,
                                 style = Stroke(width = stroke, cap = StrokeCap.Round)
                             )
@@ -788,7 +861,7 @@ private fun HeaderCard(
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "$lastSentLevel%",
+                            text = if (batteryPct != null) "$batteryPct%" else "--%",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = CrusherColors.TextPrimary,
@@ -796,10 +869,10 @@ private fun HeaderCard(
                             softWrap = false
                         )
                         Text(
-                            text = "BASS",
-                            fontSize = 7.sp,
+                            text = "BATTERY",
+                            fontSize = 6.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.8.sp,
+                            letterSpacing = 0.7.sp,
                             color = CrusherColors.TextMuted,
                             maxLines = 1,
                             softWrap = false
@@ -835,14 +908,14 @@ private fun HeaderCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("MODEL", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = CrusherColors.TextMuted)
-                    Text("S6CAW", style = MaterialTheme.typography.labelSmall, color = CrusherColors.TextPrimary)
+                    Text(headsetSettings.modelName, style = MaterialTheme.typography.labelSmall, color = CrusherColors.TextPrimary)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("CHIP", fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp, color = CrusherColors.TextMuted)
-                    Text("AB1568 • 5.1.0", style = MaterialTheme.typography.labelSmall, color = CrusherColors.TextPrimary)
+                    Text("${headsetSettings.chipName} • ${headsetSettings.firmwareVersion}", style = MaterialTheme.typography.labelSmall, color = CrusherColors.TextPrimary)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),

@@ -209,6 +209,23 @@ def race_query_multipoint() -> bytes:
     return bytes([0x05, 0x5A, 0x04, 0x00, 0x83, 0x2C, 0x10, 0x00])
 
 
+def race_query_battery() -> bytes:
+    """Airoha RACE_GET_BATTERY (0x0CD6, agent 0x00): 05 5A 03 00 D6 0C 00"""
+    return bytes([0x05, 0x5A, 0x03, 0x00, 0xD6, 0x0C, 0x00])
+
+
+def parse_race_battery_percent(packet: bytes) -> Optional[int]:
+    """Parses Airoha battery indication: 05 5D 05 00 D6 0C 00 00 <pct> (e.g. 0x47 = 71%)."""
+    if len(packet) < 9:
+        return None
+    for i in range(len(packet) - 8):
+        if packet[i] == 0x05 and packet[i + 1] == 0x5D and packet[i + 4] == 0xD6 and packet[i + 5] == 0x0C:
+            pct = packet[i + 8]
+            if 0 <= pct <= 100:
+                return int(pct)
+    return None
+
+
 def race_set_multipoint(enabled: bool) -> bytes:
     return bytes([0x05, 0x5A, 0x05, 0x00, 0x82, 0x2C, 0x10, 0x00, 0x01 if enabled else 0x00])
 
@@ -809,8 +826,29 @@ class CrusherBluetoothManager:
             act = parts[1].strip() if len(parts) > 1 and parts[1].strip() else "device.no_action"
             if btn:
                 self.on_headset_update("button", (btn, act))
+        elif low.startswith("model:"):
+            v = line.split(":", 1)[1].strip()
+            if v:
+                self.on_headset_update("model", v)
+        elif low.startswith("fwv:"):
+            v = line.split(":", 1)[1].strip()
+            if v:
+                self.on_headset_update("fwv", v)
+        elif low.startswith("chip:"):
+            v = line.split(":", 1)[1].strip().upper()
+            if v:
+                self.on_headset_update("chip", v)
+        elif low.startswith("sn:"):
+            v = line.split(":", 1)[1].strip()
+            if v:
+                self.on_headset_update("sn", v)
 
-    def _send_race_command(self, packet: bytes, read_response: bool = True) -> Optional[bytes]:
+    def _send_race_command(
+        self,
+        packet: bytes,
+        read_response: bool = True,
+        wait_for_battery: bool = False,
+    ) -> Optional[bytes]:
         if not self.is_connected or not self._connected_mac:
             return None
         with self._race_lock:
@@ -826,7 +864,21 @@ class CrusherBluetoothManager:
                 self._race_sock.sendall(packet)
                 if not read_response:
                     return b""
-                return self._race_sock.recv(256)
+                if not wait_for_battery:
+                    return self._race_sock.recv(256)
+                acc = bytearray()
+                deadline = time.monotonic() + 0.65
+                while time.monotonic() < deadline:
+                    try:
+                        chunk = self._race_sock.recv(256)
+                        if not chunk:
+                            break
+                        acc.extend(chunk)
+                        if parse_race_battery_percent(bytes(acc)) is not None:
+                            return bytes(acc)
+                    except socket.timeout:
+                        break
+                return bytes(acc) if acc else None
             except socket.timeout:
                 return None
             except Exception as exc:
@@ -893,9 +945,20 @@ class CrusherBluetoothManager:
             daemon=True,
         ).start()
 
+    def query_battery(self) -> None:
+        if not self.is_connected:
+            return
+        resp = self._send_race_command(race_query_battery(), read_response=True, wait_for_battery=True)
+        if resp and self.on_headset_update:
+            pct = parse_race_battery_percent(resp)
+            if pct is not None:
+                self.on_headset_update("battery", pct)
+
     def query_headset_settings(self) -> None:
         if not self.is_connected:
             return
+        self._raw_queue.put(("AT.DEVINFO?\r\n", None, []))
+        self.query_battery()
         eq_resp = self._send_race_command(race_query_eq(), read_response=True)
         if eq_resp and self.on_headset_update:
             idx = parse_race_eq_index(eq_resp)

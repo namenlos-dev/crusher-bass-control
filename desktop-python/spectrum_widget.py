@@ -198,16 +198,21 @@ class HeadsetIllustrationWidget(QWidget):
 
 
 class HapticRingGauge(QWidget):
-    """Crisp thin metallic ring gauge (matching EVO Companion's 82% BATTERY ring)."""
+    """Crisp thin metallic ring gauge displaying live headset BATTERY % (EVO Companion style)."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setFixedSize(88, 88)
-        self._level: int = 0
+        self._battery: Optional[int] = None
         self._connected: bool = False
 
+    def set_battery(self, percent: Optional[int], connected: bool = True) -> None:
+        self._battery = None if percent is None else max(0, min(100, int(percent)))
+        self._connected = connected
+        self.update()
+
     def set_level(self, level: int, connected: bool = True) -> None:
-        self._level = max(0, min(100, int(level)))
+        # Kept for backward compatibility; ring now displays live Battery %
         self._connected = connected
         self.update()
 
@@ -222,11 +227,19 @@ class HapticRingGauge(QWidget):
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(rect)
 
-        # Active brushed-silver arc
-        if self._level > 0:
-            span = -int(round((self._level / 100.0) * 360.0 * 16.0))
-            arc_color = QColor("#F0F2F6") if self._connected else QColor("#7B818E")
-            p.setPen(QPen(QColor(240, 242, 246, 42), 9.0, Qt.SolidLine, Qt.RoundCap))
+        # Active battery arc (green >= 30%, amber 16-30%, red <= 15%)
+        if self._battery is not None and self._battery > 0:
+            span = -int(round((self._battery / 100.0) * 360.0 * 16.0))
+            if self._battery <= 15:
+                arc_color = QColor("#EF4444")
+                glow_color = QColor(239, 68, 68, 48)
+            elif self._battery <= 30:
+                arc_color = QColor("#F59E0B")
+                glow_color = QColor(245, 158, 11, 48)
+            else:
+                arc_color = QColor("#22C55E") if self._connected else QColor("#7B818E")
+                glow_color = QColor(34, 197, 94, 42)
+            p.setPen(QPen(glow_color, 9.0, Qt.SolidLine, Qt.RoundCap))
             p.drawArc(rect, 90 * 16, span)
             p.setPen(QPen(arc_color, 4.5, Qt.SolidLine, Qt.RoundCap))
             p.drawArc(rect, 90 * 16, span)
@@ -235,13 +248,14 @@ class HapticRingGauge(QWidget):
         p.setPen(QColor("#F3F4F6"))
         f_val = QFont("Segoe UI", 15, QFont.DemiBold)
         p.setFont(f_val)
-        p.drawText(QRectF(0, 19, self.width(), 26), Qt.AlignCenter, f"{self._level}%")
+        pct_text = f"{self._battery}%" if self._battery is not None else "--%"
+        p.drawText(QRectF(0, 19, self.width(), 26), Qt.AlignCenter, pct_text)
 
         p.setPen(QColor("#6E7380"))
         f_sub = QFont("Segoe UI", 6.5, QFont.Bold)
         f_sub.setLetterSpacing(QFont.AbsoluteSpacing, 1.3)
         p.setFont(f_sub)
-        p.drawText(QRectF(0, 47, self.width(), 16), Qt.AlignCenter, "HAPTIC")
+        p.drawText(QRectF(0, 47, self.width(), 16), Qt.AlignCenter, "BATTERY")
 
 
 class SpectrumCurveCanvas(QWidget):

@@ -106,5 +106,15 @@ class CrusherProtocolTest {
         assertEquals("055A0600060E000A0900", hex(CrusherProtocol.raceSelectAncFilter(true)))
         assertEquals("055A0600060E000F30F8", hex(CrusherProtocol.raceSetAncGainDb(-20f)))
         assertEquals("055A0600060E000F0000", hex(CrusherProtocol.raceSetAncGainDb(0f)))
+        assertEquals("055A0300D60C00", hex(CrusherProtocol.raceQueryBattery()))
+        assertEquals(
+            71,
+            CrusherProtocol.parseRaceBatteryPercent(
+                byteArrayOf(
+                    0x05, 0x5B, 0x03, 0x00, 0xD6.toByte(), 0x0C, 0x00,
+                    0x05, 0x5D, 0x05, 0x00, 0xD6.toByte(), 0x0C, 0x00, 0x00, 0x47
+                )
+            )
+        )
     }
 }

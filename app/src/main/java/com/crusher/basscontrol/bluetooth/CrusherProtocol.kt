@@ -38,6 +38,7 @@ object CrusherProtocol {
 
     fun cmdEnableCrusher(): String = "AT.CRUSHER=on$CRLF"
     fun cmdQueryCrusher(): String = "AT.CRUSHER?$CRLF"
+    fun cmdQueryDevInfo(): String = "AT.DEVINFO?$CRLF"
     fun cmdSetLevel(level: Int): String = "AT.CRUSHER=level,${level.coerceIn(0, 100)}$CRLF"
     fun cmdZeroLevel(): String = cmdSetLevel(0)
 
@@ -89,6 +90,28 @@ object CrusherProtocol {
     }
 
     fun raceQueryMultipoint(): ByteArray = byteArrayOf(0x05, 0x5A, 0x04, 0x00, 0x83.toByte(), 0x2C, 0x10, 0x00)
+
+    /** Airoha RACE_GET_BATTERY (0x0CD6, agent 0x00): 05 5A 03 00 D6 0C 00 */
+    fun raceQueryBattery(): ByteArray = byteArrayOf(0x05, 0x5A, 0x03, 0x00, 0xD6.toByte(), 0x0C, 0x00)
+
+    /**
+     * Parses Airoha battery indication: 05 5D 05 00 D6 0C 00 00 <pct> (e.g. 0x47 = 71%).
+     * Scans the buffer so a preceding 05 5B ACK packet in the same read is handled cleanly.
+     */
+    fun parseRaceBatteryPercent(packet: ByteArray): Int? {
+        if (packet.size < 9) return null
+        for (i in 0..(packet.size - 9)) {
+            if (packet[i] == 0x05.toByte() &&
+                packet[i + 1] == 0x5D.toByte() &&
+                packet[i + 4] == 0xD6.toByte() &&
+                packet[i + 5] == 0x0C.toByte()
+            ) {
+                val pct = packet[i + 8].toInt() and 0xFF
+                if (pct in 0..100) return pct
+            }
+        }
+        return null
+    }
 
     fun raceSetMultipoint(enabled: Boolean): ByteArray = byteArrayOf(
         0x05, 0x5A, 0x05, 0x00, 0x82.toByte(), 0x2C, 0x10, 0x00,
@@ -394,5 +417,10 @@ data class HeadsetSettingsState(
     val customEqGainsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
     val multipointEnabled: Boolean? = null,
     val buttonMappings: Map<HeadsetButton, HeadsetButtonAction> = emptyMap(),
-    val isRaceConnected: Boolean = false
+    val isRaceConnected: Boolean = false,
+    val batteryPercent: Int? = null,
+    val modelName: String = "S6CAW",
+    val firmwareVersion: String = "5.1.0",
+    val chipName: String = "AB1568",
+    val serialNumber: String? = null
 )

@@ -360,6 +360,10 @@ class CrusherDesktopWindow(QMainWindow):
         self.custom_eq_gains: List[float] = self.storage.load_custom_eq_gains()
         self.active_custom_eq_preset_id: Optional[str] = self.storage.load_active_custom_eq_preset_id()
         self.multipoint_enabled: bool = True
+        self.headset_battery: Optional[int] = None
+        self.headset_model: str = "S6CAW"
+        self.headset_fwv: str = "5.1.0"
+        self.headset_chip: str = "AB1568"
         self.spatial_audio = DesktopSpatialAudioController()
         self.spatial_backend_label: str = ""
         self._force_quit: bool = False
@@ -429,6 +433,11 @@ class CrusherDesktopWindow(QMainWindow):
         self._auto_connect_timer.timeout.connect(self._try_auto_connect)
         self._auto_connect_timer.start(12000)
         QTimer.singleShot(1200, self._try_auto_connect)
+
+        # Poll headset battery every 60 seconds while connected
+        self._battery_timer = QTimer(self)
+        self._battery_timer.timeout.connect(self._poll_headset_battery)
+        self._battery_timer.start(60000)
 
     # ------------------------------------------------------------------ UI setup
     def _build_ui(self) -> None:
@@ -2260,7 +2269,8 @@ class CrusherDesktopWindow(QMainWindow):
             self.top_status_pill.setProperty("connected", False)
             self.top_status_pill.style().unpolish(self.top_status_pill)
             self.top_status_pill.style().polish(self.top_status_pill)
-            self.haptic_ring.set_level(0, connected=False)
+            self.headset_battery = None
+            self.haptic_ring.set_battery(None, connected=False)
             self.headset_visual.set_connected(False)
             self.headset_body.hide()
             self.headset_hint_lbl.show()
@@ -2408,6 +2418,17 @@ class CrusherDesktopWindow(QMainWindow):
         elif kind == "multipoint" and isinstance(value, bool):
             self.multipoint_enabled = value
             self._refresh_headset_controls()
+        elif kind == "battery" and isinstance(value, int):
+            self.headset_battery = value
+            self.haptic_ring.set_battery(value, connected=self.bt.is_connected)
+        elif kind == "model" and isinstance(value, str):
+            self.headset_model = value
+            self.status_label.setText(f"firmware {self.headset_fwv} • {self.headset_model}")
+        elif kind == "fwv" and isinstance(value, str):
+            self.headset_fwv = value
+            self.status_label.setText(f"firmware {self.headset_fwv} • {self.headset_model}")
+        elif kind == "chip" and isinstance(value, str):
+            self.headset_chip = value
         elif kind == "button" and isinstance(value, tuple) and len(value) == 2:
             btn_id, act_id = value
             cb = self.button_combos.get(btn_id)
@@ -2445,10 +2466,13 @@ class CrusherDesktopWindow(QMainWindow):
 
         self.multipoint_btn.setChecked(self.multipoint_enabled)
 
+    def _poll_headset_battery(self) -> None:
+        if self.bt.is_connected:
+            threading.Thread(target=self.bt.query_battery, daemon=True).start()
+
     def _on_level_sent(self, level: int) -> None:
         self.level_badge.setText(f"{level} / 100")
         self.level_bar.setValue(level)
-        self.haptic_ring.set_level(level, connected=self.bt.is_connected)
 
     def _on_wheel_scroll(self, direction: int) -> None:
         if not self.config.wheel_control_enabled:
@@ -2704,6 +2728,7 @@ class CrusherDesktopWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self._ui_timer.stop()
         self._auto_connect_timer.stop()
+        self._battery_timer.stop()
         self.haptic_lab.shutdown()
         self.audio.stop()
         self._stop_voice_pipeline()
