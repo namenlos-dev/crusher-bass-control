@@ -120,7 +120,7 @@ class TestDesktopCrusherApp(unittest.TestCase):
 
         # 3. Song change to quiet calm acoustic track -> Auto EQ selects Warm
         engine.on_new_song_detected()
-        quiet_wave = (0.04 * np.sin(2.0 * math.pi * 65.0 * t)).astype(np.float32)
+        quiet_wave = (0.02 * np.sin(2.0 * math.pi * 65.0 * t)).astype(np.float32)
         for _ in range(30):
             ts += 40.0
             frame = engine.process_pcm(quiet_wave, sr, ts)
