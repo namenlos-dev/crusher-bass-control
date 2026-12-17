@@ -301,10 +301,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onSaveWizardPreset(name: String, config: BassEngineConfig) {
         val cleanName = name.trim().ifEmpty { "Personal Profile" }
-        _config.value = config
-        controller.updateEngineConfig(config)
+        val merged = _config.value.applyingPresetTuning(config)
+        _config.value = merged
+        controller.updateEngineConfig(merged)
         viewModelScope.launch {
-            val saved = repository.saveCustomPreset(cleanName, config)
+            val saved = repository.saveCustomPreset(cleanName, merged)
             _activePresetId.value = saved.id
         }
     }
@@ -313,27 +314,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportPresetJson(preset: BassPreset): String = repository.exportPresetJson(preset)
 
+    fun exportPresetsShareCode(presets: List<BassPreset>): String = repository.exportPresetsShareCode(presets)
+
+    fun exportPresetsJson(presets: List<BassPreset>): String = repository.exportPresetsJson(presets)
+
     fun parseImportedPreset(rawInput: String): Result<BassPreset> = repository.parseImportedPreset(rawInput)
 
+    fun parseImportedPresets(rawInput: String): Result<List<BassPreset>> = repository.parseImportedPresets(rawInput)
+
     fun onSaveImportedPreset(imported: BassPreset) {
+        onSaveImportedPresets(listOf(imported))
+    }
+
+    fun onSaveImportedPresets(importedList: List<BassPreset>) {
+        if (importedList.isEmpty()) return
         val current = _config.value
-        val merged = imported.config.copy(
-            language = current.language,
-            wheelControlEnabled = current.wheelControlEnabled,
-            wheelAction = current.wheelAction,
-            hapticProtectionEnabled = current.hapticProtectionEnabled,
-            autoContextEnabled = current.autoContextEnabled,
-            contextPresetMap = current.contextPresetMap,
-            notificationHapticsEnabled = current.notificationHapticsEnabled,
-            notificationTtsEnabled = current.notificationTtsEnabled,
-            notificationTtsLanguage = current.notificationTtsLanguage,
-            notificationAllowedPackages = current.notificationAllowedPackages
-        )
-        _config.value = merged
-        controller.updateEngineConfig(merged)
+        val firstMerged = current.applyingPresetTuning(importedList.first().config)
+        _config.value = firstMerged
+        controller.updateEngineConfig(firstMerged)
         viewModelScope.launch {
-            val saved = repository.saveCustomPreset(imported.name, merged)
-            _activePresetId.value = saved.id
+            var lastSavedId: String? = null
+            for (item in importedList) {
+                val merged = current.applyingPresetTuning(item.config)
+                val saved = repository.saveCustomPreset(item.name, merged)
+                if (lastSavedId == null) lastSavedId = saved.id
+            }
+            _activePresetId.value = lastSavedId
+            repository.saveActiveConfig(firstMerged, lastSavedId)
         }
     }
 
@@ -723,12 +730,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onSelectPreset(preset: BassPreset) {
         applyConfigUpdate(
-            preset.config.copy(
-                language = _config.value.language,
-                wheelControlEnabled = _config.value.wheelControlEnabled,
-                dspBassBoost = _config.value.dspBassBoost,
-                spatial3dEnabled = _config.value.spatial3dEnabled
-            ),
+            _config.value.applyingPresetTuning(preset.config),
             presetId = preset.id
         )
     }

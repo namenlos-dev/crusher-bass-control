@@ -148,7 +148,14 @@ class PresetRepository(private val context: Context) {
 
     fun exportPresetJson(preset: BassPreset): String = PresetShareCodec.exportJson(preset)
 
+    fun exportPresetsShareCode(presets: List<BassPreset>): String = PresetShareCodec.exportPresetsShareCode(presets)
+
+    fun exportPresetsJson(presets: List<BassPreset>): String = PresetShareCodec.exportPresetsJson(presets)
+
     fun parseImportedPreset(rawInput: String): Result<BassPreset> = PresetShareCodec.importFromString(rawInput)
+
+    fun parseImportedPresets(rawInput: String): Result<List<BassPreset>> =
+        PresetShareCodec.importPresetsFromString(rawInput)
 
     val plugins: Flow<List<PluginRule>> = context.crusherDataStore.data.map { prefs ->
         val raw = prefs[Keys.PLUGINS_JSON]

@@ -10,6 +10,7 @@ import java.util.Base64
  */
 object PresetShareCodec {
     const val SHARE_PREFIX = "CRUSHER1:"
+    const val PACK_SHARE_PREFIX = "CRUSHER_PACK1:"
     const val CURRENT_SCHEMA_VERSION = 1
 
     private val compactJson = Json {
@@ -47,23 +48,75 @@ object PresetShareCodec {
         return "$SHARE_PREFIX$encoded"
     }
 
+    fun exportPresetsJson(presets: List<BassPreset>): String {
+        require(presets.isNotEmpty()) { "Select at least one preset to export" }
+        if (presets.size == 1) return exportJson(presets.first())
+        val pack = ShareablePresetPackPayload(
+            schemaVersion = CURRENT_SCHEMA_VERSION,
+            type = "crusher_preset_pack",
+            presets = presets.map { toPayload(it) }
+        )
+        return prettyJson.encodeToString(pack)
+    }
+
+    fun exportPresetsShareCode(presets: List<BassPreset>): String {
+        require(presets.isNotEmpty()) { "Select at least one preset to export" }
+        if (presets.size == 1) return exportShareCode(presets.first())
+        val pack = ShareablePresetPackPayload(
+            schemaVersion = CURRENT_SCHEMA_VERSION,
+            type = "crusher_preset_pack",
+            presets = presets.map { toPayload(it) }
+        )
+        val raw = compactJson.encodeToString(pack).toByteArray(Charsets.UTF_8)
+        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(raw)
+        return "$PACK_SHARE_PREFIX$encoded"
+    }
+
     /**
-     * Parses and strictly validates either a Base64 share string ("CRUSHER1:...") or raw JSON text.
+     * Parses and strictly validates single presets ("CRUSHER1:..." or JSON) OR
+     * multi-preset packs ("CRUSHER_PACK1:..." or JSON pack).
      */
-    fun importFromString(input: String): Result<BassPreset> = runCatching {
+    fun importPresetsFromString(input: String): Result<List<BassPreset>> = runCatching {
         val trimmed = input.trim()
         require(trimmed.isNotEmpty()) { "Empty preset input" }
 
-        val jsonText = if (trimmed.startsWith(SHARE_PREFIX, ignoreCase = true)) {
-            val b64 = trimmed.substring(SHARE_PREFIX.length).trim()
-            require(b64.isNotEmpty()) { "Missing Base64 payload" }
-            val padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4)
-            String(Base64.getUrlDecoder().decode(padded), Charsets.UTF_8)
-        } else {
-            trimmed
+        val jsonText = when {
+            trimmed.startsWith(PACK_SHARE_PREFIX, ignoreCase = true) -> {
+                val b64 = trimmed.substring(PACK_SHARE_PREFIX.length).trim()
+                require(b64.isNotEmpty()) { "Missing Base64 payload" }
+                val padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4)
+                String(Base64.getUrlDecoder().decode(padded), Charsets.UTF_8)
+            }
+            trimmed.startsWith(SHARE_PREFIX, ignoreCase = true) -> {
+                val b64 = trimmed.substring(SHARE_PREFIX.length).trim()
+                require(b64.isNotEmpty()) { "Missing Base64 payload" }
+                val padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4)
+                String(Base64.getUrlDecoder().decode(padded), Charsets.UTF_8)
+            }
+            else -> trimmed
         }
 
-        val payload = compactJson.decodeFromString<ShareablePresetPayload>(jsonText)
+        if (jsonText.contains("\"crusher_preset_pack\"")) {
+            val pack = compactJson.decodeFromString<ShareablePresetPackPayload>(jsonText)
+            require(pack.schemaVersion == CURRENT_SCHEMA_VERSION) {
+                "Unsupported preset pack schema version: ${pack.schemaVersion}"
+            }
+            require(pack.type == "crusher_preset_pack") { "Invalid preset pack type: ${pack.type}" }
+            require(pack.presets.isNotEmpty()) { "Preset pack is empty" }
+            pack.presets.map { validatePayload(it) }
+        } else {
+            val payload = compactJson.decodeFromString<ShareablePresetPayload>(jsonText)
+            listOf(validatePayload(payload))
+        }
+    }
+
+    /**
+     * Parses and strictly validates either a Base64 share string ("CRUSHER1:...") or raw JSON text.
+     */
+    fun importFromString(input: String): Result<BassPreset> =
+        importPresetsFromString(input).map { it.first() }
+
+    private fun validatePayload(payload: ShareablePresetPayload): BassPreset {
         require(payload.schemaVersion == CURRENT_SCHEMA_VERSION) {
             "Unsupported preset schema version: ${payload.schemaVersion}"
         }
@@ -120,7 +173,7 @@ object PresetShareCodec {
             it.name.equals(payload.autoProfile, ignoreCase = true)
         } ?: AutoBassProfile.AUTO
 
-        BassPreset(
+        return BassPreset(
             id = "imported_preview",
             name = cleanName,
             config = BassEngineConfig(

@@ -4,13 +4,19 @@ import kotlinx.coroutines.delay
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Snapshot of live state readable by Plugin Logic (IF / ELSE) blocks.
+ * Snapshot of live headset & host device state readable by Plugin Logic (IF / ELSE) blocks
+ * and interpolated into TTS / Notification templates via {variable} tokens.
  */
 data class PluginRuntimeState(
     val activePresetName: String? = null,
     val isBassActive: Boolean = true,
     val batteryPercent: Int? = null,
-    val mediaCategory: MediaContextCategory? = null
+    val mediaCategory: MediaContextCategory? = null,
+    val currentTime: String = "",
+    val currentDate: String = "",
+    val deviceBatteryPercent: Int? = null,
+    val isDeviceCharging: Boolean = false,
+    val foregroundApp: String? = null
 )
 
 /**
@@ -161,13 +167,15 @@ class PluginRuntimeEngine(
                     }
                 }
                 PluginBlockType.SHOW_NOTIFICATION -> {
+                    val state = host.getState()
                     host.showNotification(
-                        block.title.ifBlank { "Crusher Automation" },
-                        block.message
+                        interpolateVariables(block.title.ifBlank { "Crusher Automation" }, state),
+                        interpolateVariables(block.message, state)
                     )
                 }
                 PluginBlockType.AUDIO_FEEDBACK -> {
-                    host.playAudioFeedback(block.feedbackKind, block.message)
+                    val state = host.getState()
+                    host.playAudioFeedback(block.feedbackKind, interpolateVariables(block.message, state))
                 }
             }
         }
@@ -190,6 +198,74 @@ class PluginRuntimeEngine(
                 val expected = block.conditionValue.trim().uppercase()
                 state.mediaCategory?.name.equals(expected, ignoreCase = true)
             }
+            PluginConditionKind.DEVICE_BATTERY_BELOW -> {
+                val pct = state.deviceBatteryPercent ?: return false
+                pct < block.conditionInt.coerceIn(1, 100)
+            }
+            PluginConditionKind.DEVICE_CHARGING -> state.isDeviceCharging
+            PluginConditionKind.FOREGROUND_APP_IS -> {
+                val expected = block.conditionValue.trim()
+                val actual = state.foregroundApp.orEmpty()
+                expected.isNotEmpty() && actual.contains(expected, ignoreCase = true)
+            }
+            PluginConditionKind.TIME_BETWEEN -> {
+                isTimeBetween(state.currentTime, block.conditionValue, block.conditionValue2)
+            }
+        }
+    }
+
+    companion object {
+        val AVAILABLE_VARIABLES = listOf(
+            "{time}",
+            "{date}",
+            "{device_battery}",
+            "{device_charging}",
+            "{foreground_app}",
+            "{headset_battery}",
+            "{active_preset}",
+            "{bass_state}"
+        )
+
+        fun interpolateVariables(template: String, state: PluginRuntimeState): String {
+            if (!template.contains("{")) return template
+            val nowTime = state.currentTime.ifBlank {
+                java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+            }
+            val nowDate = state.currentDate.ifBlank {
+                java.time.LocalDate.now().toString()
+            }
+            return template
+                .replace("{time}", nowTime, ignoreCase = true)
+                .replace("{date}", nowDate, ignoreCase = true)
+                .replace("{device_battery}", state.deviceBatteryPercent?.toString() ?: "unknown", ignoreCase = true)
+                .replace("{device_charging}", if (state.isDeviceCharging) "charging" else "discharging", ignoreCase = true)
+                .replace("{foreground_app}", state.foregroundApp?.ifBlank { null } ?: "unknown", ignoreCase = true)
+                .replace("{headset_battery}", state.batteryPercent?.toString() ?: "unknown", ignoreCase = true)
+                .replace("{active_preset}", state.activePresetName?.ifBlank { null } ?: "Custom", ignoreCase = true)
+                .replace("{bass_state}", if (state.isBassActive) "ON" else "OFF", ignoreCase = true)
+        }
+
+        fun isTimeBetween(currentHHmm: String, startHHmm: String, endHHmm: String): Boolean {
+            val cur = parseMinutesOfDay(currentHHmm.ifBlank {
+                java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+            }) ?: return false
+            val start = parseMinutesOfDay(startHHmm) ?: return false
+            val end = parseMinutesOfDay(endHHmm) ?: return false
+            return if (start <= end) {
+                cur in start..end
+            } else {
+                // Overnight range (e.g. 22:00 to 07:00)
+                cur >= start || cur <= end
+            }
+        }
+
+        private fun parseMinutesOfDay(hhmm: String): Int? {
+            val parts = hhmm.trim().split(":")
+            if (parts.size != 2) return null
+            val h = parts[0].toIntOrNull() ?: return null
+            val m = parts[1].toIntOrNull() ?: return null
+            if (h !in 0..23 || m !in 0..59) return null
+            return h * 60 + m
         }
     }
 }

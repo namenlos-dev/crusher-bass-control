@@ -26,6 +26,78 @@ class PluginRuntimeState:
     is_bass_active: bool = True
     battery_percent: Optional[int] = None
     media_category: Optional[str] = None
+    current_time: str = ""
+    current_date: str = ""
+    device_battery_percent: Optional[int] = None
+    is_device_charging: bool = False
+    foreground_app: Optional[str] = None
+
+
+AVAILABLE_PLUGIN_VARIABLES = [
+    "{time}",
+    "{date}",
+    "{device_battery}",
+    "{device_charging}",
+    "{foreground_app}",
+    "{headset_battery}",
+    "{active_preset}",
+    "{bass_state}",
+]
+
+
+def _parse_minutes_of_day(hhmm: str) -> Optional[int]:
+    parts = (hhmm or "").strip().split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        h, m = int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        return None
+    return h * 60 + m
+
+
+def is_time_between(current_hhmm: str, start_hhmm: str, end_hhmm: str) -> bool:
+    import datetime
+
+    now_str = current_hhmm or datetime.datetime.now().strftime("%H:%M")
+    cur = _parse_minutes_of_day(now_str)
+    start = _parse_minutes_of_day(start_hhmm)
+    end = _parse_minutes_of_day(end_hhmm)
+    if cur is None or start is None or end is None:
+        return False
+    if start <= end:
+        return start <= cur <= end
+    return cur >= start or cur <= end
+
+
+def interpolate_variables(template: str, state: PluginRuntimeState) -> str:
+    if not template or "{" not in template:
+        return template
+    import datetime
+
+    now = datetime.datetime.now()
+    replacements = {
+        "{time}": state.current_time or now.strftime("%H:%M"),
+        "{date}": state.current_date or now.strftime("%Y-%m-%d"),
+        "{device_battery}": str(state.device_battery_percent) if state.device_battery_percent is not None else "unknown",
+        "{device_charging}": "charging" if state.is_device_charging else "discharging",
+        "{foreground_app}": state.foreground_app or "unknown",
+        "{headset_battery}": str(state.battery_percent) if state.battery_percent is not None else "unknown",
+        "{active_preset}": state.active_preset_name or "Custom",
+        "{bass_state}": "ON" if state.is_bass_active else "OFF",
+    }
+    out = template
+    for token, val in replacements.items():
+        # Case-insensitive replacement
+        low = out.lower()
+        idx = low.find(token)
+        while idx != -1:
+            out = out[:idx] + val + out[idx + len(token):]
+            low = out.lower()
+            idx = low.find(token, idx + len(val))
+    return out
 
 
 @dataclass
@@ -190,9 +262,14 @@ class PluginRuntimeEngine:
                 if blk.target_uri.strip():
                     self.host.launch_target(blk.target_uri.strip())
             elif btype == "SHOW_NOTIFICATION":
-                self.host.show_notification(blk.title or "Crusher Automation", blk.message)
+                st = self.host.get_state()
+                self.host.show_notification(
+                    interpolate_variables(blk.title or "Crusher Automation", st),
+                    interpolate_variables(blk.message, st),
+                )
             elif btype == "AUDIO_FEEDBACK":
-                self.host.play_audio_feedback(blk.feedback_kind, blk.message)
+                st = self.host.get_state()
+                self.host.play_audio_feedback(blk.feedback_kind, interpolate_variables(blk.message, st))
 
     def _eval_condition(self, blk: PluginBlock) -> bool:
         st = self.host.get_state()
@@ -209,4 +286,15 @@ class PluginRuntimeEngine:
         if ckind == "MEDIA_CATEGORY_IS":
             expected = blk.condition_value.strip().upper()
             return bool(expected and st.media_category and st.media_category.strip().upper() == expected)
+        if ckind == "DEVICE_BATTERY_BELOW":
+            if st.device_battery_percent is None:
+                return False
+            return int(st.device_battery_percent) < max(1, min(100, int(blk.condition_int)))
+        if ckind == "DEVICE_CHARGING":
+            return bool(st.is_device_charging)
+        if ckind == "FOREGROUND_APP_IS":
+            expected = blk.condition_value.strip().lower()
+            return bool(expected and st.foreground_app and expected in st.foreground_app.strip().lower())
+        if ckind == "TIME_BETWEEN":
+            return is_time_between(st.current_time, blk.condition_value, blk.condition_value_2)
         return False

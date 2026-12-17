@@ -135,12 +135,37 @@ class CrusherForegroundService : Service() {
     private fun initPluginRuntime() {
         val presetRepository = (application as CrusherApplication).presetRepository
         val host = object : PluginActionHost {
-            override fun getState(): PluginRuntimeState = PluginRuntimeState(
-                activePresetName = cachedActivePresetName,
-                isBassActive = !controller.isPaused.value,
-                batteryPercent = controller.headsetSettings.value.batteryPercent,
-                mediaCategory = controller.activeMediaCategory.value
-            )
+            override fun getState(): PluginRuntimeState {
+                val bm = getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+                val devBat = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    ?.takeIf { it in 0..100 }
+                val charging = bm?.isCharging == true
+                val nowTime = java.time.LocalTime.now()
+                    .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+                val nowDate = java.time.LocalDate.now().toString()
+                val fgApp = runCatching {
+                    val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
+                    val end = System.currentTimeMillis()
+                    val stats = usm?.queryUsageStats(android.app.usage.UsageStatsManager.INTERVAL_DAILY, end - 120_000L, end)
+                    val pkg = stats?.maxByOrNull { it.lastTimeUsed }?.packageName
+                    if (!pkg.isNullOrBlank()) {
+                        runCatching {
+                            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+                        }.getOrDefault(pkg)
+                    } else null
+                }.getOrNull()
+                return PluginRuntimeState(
+                    activePresetName = cachedActivePresetName,
+                    isBassActive = !controller.isPaused.value,
+                    batteryPercent = controller.headsetSettings.value.batteryPercent,
+                    mediaCategory = controller.activeMediaCategory.value,
+                    currentTime = nowTime,
+                    currentDate = nowDate,
+                    deviceBatteryPercent = devBat,
+                    isDeviceCharging = charging,
+                    foregroundApp = fgApp
+                )
+            }
 
             override fun applyPresetByName(presetName: String) {
                 serviceScope.launch {
@@ -150,15 +175,9 @@ class CrusherForegroundService : Service() {
                         ?: return@launch
                     controller.setPausedState(false)
                     controller.applyExternalConfigUpdate(presetId = target.id) { current ->
-                        target.config.copy(
-                            language = current.language,
-                            wheelControlEnabled = current.wheelControlEnabled,
-                            wheelAction = current.wheelAction,
-                            hapticProtectionEnabled = current.hapticProtectionEnabled,
-                            autoContextEnabled = current.autoContextEnabled,
-                            contextPresetMap = current.contextPresetMap
-                        )
+                        current.applyingPresetTuning(target.config)
                     }
+                    presetRepository.saveActiveConfig(controller.boostEngine.getConfig(), target.id)
                     updateNotification()
                 }
             }
@@ -394,19 +413,9 @@ class CrusherForegroundService : Service() {
             val target = presets.firstOrNull { it.id == mappedId } ?: return@launch
             controller.setPausedState(false)
             controller.applyExternalConfigUpdate(presetId = target.id) { current ->
-                target.config.copy(
-                    language = current.language,
-                    wheelControlEnabled = current.wheelControlEnabled,
-                    wheelAction = current.wheelAction,
-                    hapticProtectionEnabled = current.hapticProtectionEnabled,
-                    autoContextEnabled = current.autoContextEnabled,
-                    contextPresetMap = current.contextPresetMap,
-                    notificationHapticsEnabled = current.notificationHapticsEnabled,
-                    notificationTtsEnabled = current.notificationTtsEnabled,
-                    notificationTtsLanguage = current.notificationTtsLanguage,
-                    notificationAllowedPackages = current.notificationAllowedPackages
-                )
+                current.applyingPresetTuning(target.config)
             }
+            presetRepository.saveActiveConfig(controller.boostEngine.getConfig(), target.id)
             updateNotification()
         }
     }

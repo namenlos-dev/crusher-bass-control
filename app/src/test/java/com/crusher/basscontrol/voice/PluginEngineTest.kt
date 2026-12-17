@@ -161,4 +161,114 @@ class PluginEngineTest {
         assertEquals(1, engine.matchBatteryDropRules(listOf(batRule), previousBattery = 22, newBattery = 18).size)
         assertEquals(0, engine.matchBatteryDropRules(listOf(batRule), previousBattery = 18, newBattery = 15).size)
     }
+
+    @Test
+    fun systemInfoVariables_nestedIfElse_multiPresetPack_andPersistencePreservation() = runBlocking {
+        // 1. Variable interpolation & overnight TIME_BETWEEN + DEVICE_BATTERY_BELOW + FOREGROUND_APP_IS
+        val spoken = mutableListOf<String>()
+        val notifLog = mutableListOf<String>()
+        val sysState = PluginRuntimeState(
+            activePresetName = "Club Punch",
+            isBassActive = true,
+            batteryPercent = 72,
+            mediaCategory = MediaContextCategory.MUSIC,
+            currentTime = "23:30",
+            currentDate = "2026-12-17",
+            deviceBatteryPercent = 18,
+            isDeviceCharging = false,
+            foregroundApp = "Spotify"
+        )
+        val host = object : PluginActionHost {
+            override fun getState(): PluginRuntimeState = sysState
+            override fun applyPresetByName(presetName: String) {}
+            override fun setBassState(action: String) {}
+            override fun adjustParameter(paramTarget: String, delta: Float) {}
+            override fun performMediaControl(mediaAction: String) {}
+            override fun launchTarget(targetUri: String) {}
+            override fun showNotification(title: String, message: String) {
+                notifLog += "$title|$message"
+            }
+            override fun playAudioFeedback(feedbackKind: String, message: String) {
+                spoken += message
+            }
+        }
+        val engine = PluginRuntimeEngine(host, delayFn = {})
+
+        val nestedRule = PluginRule(
+            id = "rule_sys_nested",
+            name = "Night Low-Bat Check",
+            enabled = true,
+            trigger = PluginTrigger(kind = PluginTriggerKind.ON_CONNECT),
+            blocks = listOf(
+                PluginBlock(
+                    id = "outer_if",
+                    type = PluginBlockType.IF_ELSE,
+                    conditionKind = PluginConditionKind.TIME_BETWEEN,
+                    conditionValue = "22:00",
+                    conditionValue2 = "07:00",
+                    thenBlocks = listOf(
+                        PluginBlock(
+                            id = "inner_if",
+                            type = PluginBlockType.IF_ELSE,
+                            conditionKind = PluginConditionKind.DEVICE_BATTERY_BELOW,
+                            conditionInt = 20,
+                            thenBlocks = listOf(
+                                PluginBlock(
+                                    id = "tts1",
+                                    type = PluginBlockType.AUDIO_FEEDBACK,
+                                    feedbackKind = "TTS",
+                                    message = "It is {time}, phone battery is {device_battery}%, app {foreground_app}"
+                                )
+                            ),
+                            elseBlocks = emptyList()
+                        )
+                    ),
+                    elseBlocks = emptyList()
+                ),
+                PluginBlock(
+                    id = "app_if",
+                    type = PluginBlockType.IF_ELSE,
+                    conditionKind = PluginConditionKind.FOREGROUND_APP_IS,
+                    conditionValue = "Spotify",
+                    thenBlocks = listOf(
+                        PluginBlock(
+                            id = "n1",
+                            type = PluginBlockType.SHOW_NOTIFICATION,
+                            title = "{active_preset}",
+                            message = "Headset {headset_battery}% Bass {bass_state}"
+                        )
+                    ),
+                    elseBlocks = emptyList()
+                )
+            )
+        )
+
+        engine.executeRule(nestedRule)
+        assertEquals(listOf("It is 23:30, phone battery is 18%, app Spotify"), spoken)
+        assertEquals(listOf("Club Punch|Headset 72% Bass ON"), notifLog)
+
+        // 2. Multi-preset pack export/import round-trip
+        val pack = com.crusher.basscontrol.data.DefaultPresets.all.take(2)
+        val packCode = com.crusher.basscontrol.data.PresetShareCodec.exportPresetsShareCode(pack)
+        assertTrue(packCode.startsWith("CRUSHER_PACK1:"))
+        val importedPack = com.crusher.basscontrol.data.PresetShareCodec.importPresetsFromString(packCode).getOrThrow()
+        assertEquals(2, importedPack.size)
+        assertEquals(pack[0].name, importedPack[0].name)
+        assertEquals(pack[1].name, importedPack[1].name)
+
+        // 3. applyingPresetTuning preserves all global user settings across preset switches
+        val userCfg = com.crusher.basscontrol.data.BassEngineConfig(
+            hapticProtectionEnabled = true,
+            autoContextEnabled = true,
+            contextPresetMap = mapOf("MUSIC" to "builtin_club_punch"),
+            hapticBalance = -0.35f,
+            notificationTtsEnabled = true
+        )
+        val merged = userCfg.applyingPresetTuning(pack[1].config)
+        assertTrue(merged.hapticProtectionEnabled)
+        assertTrue(merged.autoContextEnabled)
+        assertEquals("builtin_club_punch", merged.contextPresetMap["MUSIC"])
+        assertEquals(-0.35f, merged.hapticBalance, 0.001f)
+        assertTrue(merged.notificationTtsEnabled)
+    }
 }

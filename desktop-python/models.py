@@ -66,6 +66,7 @@ class MediaContextCategory(str, Enum):
 
 BASS_OFF_PRESET_ID = "__BASS_OFF__"
 PRESET_SHARE_PREFIX = "CRUSHER1:"
+PRESET_PACK_SHARE_PREFIX = "CRUSHER_PACK1:"
 PRESET_SCHEMA_VERSION = 1
 
 
@@ -254,6 +255,21 @@ class BassEngineConfig:
         )
 
 
+    def applying_preset_tuning(self, preset_cfg: "BassEngineConfig") -> "BassEngineConfig":
+        """Applies only DSP tuning fields from preset_cfg, preserving all global user settings."""
+        merged = BassEngineConfig.from_dict(self.to_dict())
+        merged.control_points = [FrequencyControlPoint(p.frequency_hz, p.boost_percent) for p in preset_cfg.control_points]
+        merged.threshold_points = [FrequencyControlPoint(p.frequency_hz, p.boost_percent) for p in preset_cfg.threshold_points]
+        merged.control_mode = preset_cfg.control_mode
+        merged.threshold_mode = preset_cfg.threshold_mode
+        merged.auto_profile = preset_cfg.auto_profile
+        merged.threshold_db = preset_cfg.threshold_db
+        merged.auto_threshold_sensitivity = preset_cfg.auto_threshold_sensitivity
+        merged.attack_ms = preset_cfg.attack_ms
+        merged.release_ms = preset_cfg.release_ms
+        return merged
+
+
 @dataclass
 class BassPreset:
     id: str
@@ -293,24 +309,35 @@ def export_preset_share_code(preset: BassPreset) -> str:
     return f"{PRESET_SHARE_PREFIX}{encoded}"
 
 
-def import_preset_from_string(raw_input: str) -> Tuple[Optional[BassPreset], Optional[str]]:
-    """Parses & validates either a CRUSHER1:<base64> share code or JSON text. Returns (preset, error)."""
-    trimmed = (raw_input or "").strip()
-    if not trimmed:
-        return None, "Empty preset input"
-    try:
-        if trimmed.upper().startswith(PRESET_SHARE_PREFIX):
-            b64 = trimmed[len(PRESET_SHARE_PREFIX) :].strip()
-            if not b64:
-                return None, "Missing Base64 payload"
-            padded = b64 + "=" * ((4 - len(b64) % 4) % 4)
-            json_text = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
-        else:
-            json_text = trimmed
-        data = json.loads(json_text)
-    except Exception as exc:
-        return None, f"Invalid format: {exc}"
+def export_presets_json(presets: List[BassPreset]) -> str:
+    if not presets:
+        raise ValueError("Select at least one preset to export")
+    if len(presets) == 1:
+        return export_preset_json(presets[0])
+    pack = {
+        "schemaVersion": PRESET_SCHEMA_VERSION,
+        "type": "crusher_preset_pack",
+        "presets": [export_preset_payload(p) for p in presets],
+    }
+    return json.dumps(pack, indent=2, ensure_ascii=False)
 
+
+def export_presets_share_code(presets: List[BassPreset]) -> str:
+    if not presets:
+        raise ValueError("Select at least one preset to export")
+    if len(presets) == 1:
+        return export_preset_share_code(presets[0])
+    pack = {
+        "schemaVersion": PRESET_SCHEMA_VERSION,
+        "type": "crusher_preset_pack",
+        "presets": [export_preset_payload(p) for p in presets],
+    }
+    compact = json.dumps(pack, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(compact).decode("ascii").rstrip("=")
+    return f"{PRESET_PACK_SHARE_PREFIX}{encoded}"
+
+
+def _parse_single_preset_dict(data: object) -> Tuple[Optional[BassPreset], Optional[str]]:
     if not isinstance(data, dict):
         return None, "Preset JSON must be an object"
     if data.get("schemaVersion") != PRESET_SCHEMA_VERSION:
@@ -381,6 +408,61 @@ def import_preset_from_string(raw_input: str) -> Tuple[Optional[BassPreset], Opt
         release_ms=max(MIN_RELEASE_MS, min(MAX_RELEASE_MS, rel_ms)),
     )
     return BassPreset(id="imported_preview", name=name, config=cfg, is_built_in=False), None
+
+
+def import_presets_from_string(raw_input: str) -> Tuple[Optional[List[BassPreset]], Optional[str]]:
+    """Parses & validates single presets (CRUSHER1:/JSON) or multi-preset packs (CRUSHER_PACK1:/JSON)."""
+    trimmed = (raw_input or "").strip()
+    if not trimmed:
+        return None, "Empty preset input"
+    try:
+        upper = trimmed.upper()
+        if upper.startswith(PRESET_PACK_SHARE_PREFIX):
+            b64 = trimmed[len(PRESET_PACK_SHARE_PREFIX):].strip()
+            if not b64:
+                return None, "Missing Base64 payload"
+            padded = b64 + "=" * ((4 - len(b64) % 4) % 4)
+            json_text = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        elif upper.startswith(PRESET_SHARE_PREFIX):
+            b64 = trimmed[len(PRESET_SHARE_PREFIX):].strip()
+            if not b64:
+                return None, "Missing Base64 payload"
+            padded = b64 + "=" * ((4 - len(b64) % 4) % 4)
+            json_text = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        else:
+            json_text = trimmed
+        data = json.loads(json_text)
+    except Exception as exc:
+        return None, f"Invalid format: {exc}"
+
+    if not isinstance(data, dict):
+        return None, "Preset JSON must be an object"
+    if data.get("type") == "crusher_preset_pack":
+        if data.get("schemaVersion") != PRESET_SCHEMA_VERSION:
+            return None, f"Unsupported schemaVersion: {data.get('schemaVersion')}"
+        raw_list = data.get("presets")
+        if not isinstance(raw_list, list) or not raw_list:
+            return None, "Preset pack is empty"
+        parsed: List[BassPreset] = []
+        for item in raw_list:
+            p, err = _parse_single_preset_dict(item)
+            if err or p is None:
+                return None, err or "Invalid preset in pack"
+            parsed.append(p)
+        return parsed, None
+
+    single, err = _parse_single_preset_dict(data)
+    if err or single is None:
+        return None, err
+    return [single], None
+
+
+def import_preset_from_string(raw_input: str) -> Tuple[Optional[BassPreset], Optional[str]]:
+    """Backwards-compatible single-preset importer."""
+    presets, err = import_presets_from_string(raw_input)
+    if err or not presets:
+        return None, err
+    return presets[0], None
 
 
 def _make_points(*boosts: float) -> List[FrequencyControlPoint]:
@@ -650,6 +732,13 @@ class PresetStorage:
         self._data["plugins"] = cleaned
         self._save()
 
+    def load_voice_control_enabled(self) -> bool:
+        return bool(self._data.get("voice_control_enabled", False))
+
+    def save_voice_control_enabled(self, enabled: bool) -> None:
+        self._data["voice_control_enabled"] = bool(enabled)
+        self._save()
+
 
 # ---------------------------------------------------------------------------
 # Cross-Platform Visual Block-Based Plugin Builder (Shared JSON AST v1)
@@ -678,6 +767,10 @@ VALID_PLUGIN_CONDITIONS = {
     "BASS_IS_ON",
     "BATTERY_BELOW",
     "MEDIA_CATEGORY_IS",
+    "DEVICE_BATTERY_BELOW",
+    "DEVICE_CHARGING",
+    "FOREGROUND_APP_IS",
+    "TIME_BETWEEN",
 }
 VALID_PLUGIN_BLOCK_TYPES = {
     "IF_ELSE",
@@ -732,6 +825,7 @@ class PluginBlock:
     type: str = "TOGGLE_BASS"
     condition_kind: str = "BASS_IS_ON"
     condition_value: str = ""
+    condition_value_2: str = ""
     condition_int: int = 20
     then_blocks: List["PluginBlock"] = field(default_factory=list)
     else_blocks: List["PluginBlock"] = field(default_factory=list)
@@ -753,6 +847,7 @@ class PluginBlock:
             "type": self.type,
             "conditionKind": self.condition_kind,
             "conditionValue": self.condition_value,
+            "conditionValue2": self.condition_value_2,
             "conditionInt": int(self.condition_int),
             "thenBlocks": [b.to_dict() for b in self.then_blocks],
             "elseBlocks": [b.to_dict() for b in self.else_blocks],
@@ -780,6 +875,7 @@ class PluginBlock:
             type=str(data["type"]),
             condition_kind=str(data.get("conditionKind", "BASS_IS_ON")),
             condition_value=str(data.get("conditionValue", "")),
+            condition_value_2=str(data.get("conditionValue2", "")),
             condition_int=int(data.get("conditionInt", 20)),
             then_blocks=[cls.from_dict(b) for b in (data.get("thenBlocks") or [])],
             else_blocks=[cls.from_dict(b) for b in (data.get("elseBlocks") or [])],
@@ -874,6 +970,7 @@ def _validate_blocks(blocks: List[PluginBlock], depth: int, counter: List[int]) 
                 type=btype,
                 condition_kind=ckind,
                 condition_value=blk.condition_value.strip(),
+                condition_value_2=blk.condition_value_2.strip(),
                 condition_int=max(1, min(100, int(blk.condition_int))),
                 then_blocks=then_b,
                 else_blocks=else_b,

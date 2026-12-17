@@ -177,6 +177,34 @@ fun CrusherMainScreen(
         }
     }
 
+    val scanQrCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            val decoded = QrCodeUtil.decodeQrFromBitmap(bitmap)
+            if (!decoded.isNullOrBlank()) {
+                importPresetRawInput = decoded
+            }
+        }
+    }
+
+    val scanQrGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    android.graphics.BitmapFactory.decodeStream(stream)
+                }
+            }.getOrNull()?.let { bmp ->
+                val decoded = QrCodeUtil.decodeQrFromBitmap(bmp)
+                if (!decoded.isNullOrBlank()) {
+                    importPresetRawInput = decoded
+                }
+            }
+        }
+    }
+
     BackHandler(enabled = currentPage != MobilePage.HOME) {
         currentPage = MobilePage.HOME
     }
@@ -535,36 +563,18 @@ fun CrusherMainScreen(
                     onUpdateSmartParams = viewModel::onUpdateSmartHapticsParams,
                     onResetSmartDefaults = viewModel::onResetSmartHapticsDefaults
                 )
-                // Sound Check / Personal Bass Profile Wizard + Preset Import / Export Bar
+                // Preset Import / Export Bar (User-Profile EQ Creator lives in Extras tab)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = { showProfileWizard = true },
-                        modifier = Modifier.weight(2f),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CrusherColors.AccentOrange,
-                            contentColor = Color(0xFF0A0B0D)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = strings.wizardTriggerBtn,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                     OutlinedButton(
                         onClick = { showExportPresetDialog = true },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                     ) {
-                        Text(strings.btnExport, fontSize = 11.5.sp, color = CrusherColors.TextPrimary, maxLines = 1)
+                        Text(strings.btnExport, fontSize = 12.sp, color = CrusherColors.TextPrimary, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = {
@@ -573,9 +583,9 @@ fun CrusherMainScreen(
                         },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                     ) {
-                        Text(strings.btnImport, fontSize = 11.5.sp, color = CrusherColors.TextPrimary, maxLines = 1)
+                        Text(strings.btnImport, fontSize = 12.sp, color = CrusherColors.TextPrimary, maxLines = 1)
                     }
                 }
                 PresetsCard(
@@ -693,6 +703,39 @@ fun CrusherMainScreen(
                     onToggleAutoContext = viewModel::onToggleAutoContext,
                     onSetContextPresetMapping = viewModel::onSetContextPresetMapping
                 )
+                // User-Profile EQ Creator (Personal Bass Profile Wizard) Card — exclusively in Extras
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CrusherColors.Surface)
+                        .border(1.dp, CrusherColors.Border, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = strings.wizardTriggerBtn,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CrusherColors.TextPrimary
+                    )
+                    Text(
+                        text = strings.wizardStep1Desc,
+                        fontSize = 11.5.sp,
+                        color = CrusherColors.TextSecondary
+                    )
+                    Button(
+                        onClick = { showProfileWizard = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CrusherColors.AccentOrange,
+                            contentColor = Color(0xFF0A0B0D)
+                        )
+                    ) {
+                        Text(strings.wizardTriggerBtn, fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 // Visual Block-Based Plugin Builder Entry Card
                 Column(
                     modifier = Modifier
@@ -809,43 +852,136 @@ fun CrusherMainScreen(
     }
 
     if (showExportPresetDialog) {
-        val activePreset = state.presets.firstOrNull { it.id == state.activePresetId }
-            ?: BassPreset(id = "active", name = "Current Profile", config = state.config, isBuiltIn = false)
-        val shareCode = remember(activePreset) { viewModel.exportPresetShareCode(activePreset) }
-        val jsonText = remember(activePreset) { viewModel.exportPresetJson(activePreset) }
+        val defaultSelection = remember(state.presets, state.activePresetId) {
+            val activeId = state.activePresetId
+            if (activeId != null && state.presets.any { it.id == activeId }) {
+                setOf(activeId)
+            } else {
+                state.presets.firstOrNull()?.let { setOf(it.id) } ?: emptySet()
+            }
+        }
+        var selectedIds by remember(showExportPresetDialog) { mutableStateOf(defaultSelection) }
+        var showQrPreview by remember(showExportPresetDialog) { mutableStateOf(false) }
+
+        val chosenPresets = remember(selectedIds, state.presets) {
+            state.presets.filter { it.id in selectedIds }
+        }
+        val shareCode = remember(chosenPresets) {
+            if (chosenPresets.isEmpty()) "" else runCatching { viewModel.exportPresetsShareCode(chosenPresets) }.getOrDefault("")
+        }
+        val jsonText = remember(chosenPresets) {
+            if (chosenPresets.isEmpty()) "" else runCatching { viewModel.exportPresetsJson(chosenPresets) }.getOrDefault("")
+        }
+        val qrBitmap = remember(shareCode, showQrPreview) {
+            if (showQrPreview && shareCode.isNotBlank()) QrCodeUtil.generateQrBitmap(shareCode, 480) else null
+        }
+
         AlertDialog(
             onDismissRequest = { showExportPresetDialog = false },
-            title = { Text("${strings.btnExport}: ${activePreset.name}", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            containerColor = CrusherColors.Surface,
+            title = { Text("${strings.btnExport} (${chosenPresets.size}/${state.presets.size})", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Share Code (Base64):", fontSize = 12.sp, color = CrusherColors.TextSecondary)
-                    OutlinedTextField(
-                        value = shareCode,
-                        onValueChange = {},
-                        readOnly = true,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Crusher Preset", shareCode))
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Copy Code", fontSize = 12.sp)
-                        }
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
-                            onClick = {
-                                pendingExportJson = jsonText
-                                exportJsonLauncher.launch("${activePreset.name.replace(' ', '_')}.json")
-                            },
+                            onClick = { selectedIds = state.presets.map { it.id }.toSet() },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Save .json", fontSize = 12.sp)
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) { Text("Select All", fontSize = 11.sp, color = CrusherColors.TextPrimary) }
+                        OutlinedButton(
+                            onClick = { selectedIds = emptySet() },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) { Text("Clear", fontSize = 11.sp, color = CrusherColors.TextSecondary) }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        state.presets.forEach { preset ->
+                            val checked = preset.id in selectedIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (checked) CrusherColors.SurfaceElevated else CrusherColors.Background)
+                                    .border(1.dp, if (checked) CrusherColors.AccentOrange else CrusherColors.Border, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        selectedIds = if (checked) selectedIds - preset.id else selectedIds + preset.id
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(preset.name, fontSize = 12.sp, color = CrusherColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text(
+                                    text = if (checked) "Selected" else "Off",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (checked) CrusherColors.ConnectedGreen else CrusherColors.TextMuted
+                                )
+                            }
+                        }
+                    }
+
+                    if (chosenPresets.isNotEmpty()) {
+                        OutlinedTextField(
+                            value = shareCode,
+                            onValueChange = {},
+                            readOnly = true,
+                            maxLines = 3,
+                            label = { Text("Share Code (Base64)", fontSize = 10.sp) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Crusher Preset", shareCode))
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                            ) { Text("Copy Code", fontSize = 11.sp) }
+                            OutlinedButton(
+                                onClick = {
+                                    pendingExportJson = jsonText
+                                    val base = if (chosenPresets.size == 1) chosenPresets.first().name.replace(' ', '_') else "crusher_presets_pack"
+                                    exportJsonLauncher.launch("$base.json")
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                            ) { Text("Save .json", fontSize = 11.sp, color = CrusherColors.TextPrimary) }
+                            OutlinedButton(
+                                onClick = { showQrPreview = !showQrPreview },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                            ) { Text(if (showQrPreview) "Hide QR" else "QR Code", fontSize = 11.sp, color = CrusherColors.AccentOrange) }
+                        }
+
+                        if (showQrPreview) {
+                            if (qrBitmap != null) {
+                                androidx.compose.foundation.Image(
+                                    bitmap = qrBitmap,
+                                    contentDescription = "Preset QR Code",
+                                    modifier = Modifier
+                                        .size(210.dp)
+                                        .align(Alignment.CenterHorizontally)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.White)
+                                        .padding(6.dp)
+                                )
+                            } else {
+                                Text(
+                                    text = "Payload too large for a single QR code — select fewer presets or save as .json.",
+                                    fontSize = 11.sp,
+                                    color = CrusherColors.WarningOrange
+                                )
+                            }
                         }
                     }
                 }
@@ -860,37 +996,58 @@ fun CrusherMainScreen(
 
     if (showImportPresetDialog) {
         val parseResult = remember(importPresetRawInput) {
-            if (importPresetRawInput.isBlank()) null else viewModel.parseImportedPreset(importPresetRawInput)
+            if (importPresetRawInput.isBlank()) null else viewModel.parseImportedPresets(importPresetRawInput)
         }
-        val parsedPreset = parseResult?.getOrNull()
+        val parsedPresets = parseResult?.getOrNull()
         val parseError = parseResult?.exceptionOrNull()?.message
 
         AlertDialog(
             onDismissRequest = { showImportPresetDialog = false },
+            containerColor = CrusherColors.Surface,
             title = { Text("${strings.btnImport} Preset", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = importPresetRawInput,
                         onValueChange = { importPresetRawInput = it },
-                        label = { Text("CRUSHER1:... or JSON") },
-                        maxLines = 5,
+                        label = { Text("CRUSHER1 / CRUSHER_PACK1 / JSON") },
+                        maxLines = 4,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedButton(
-                        onClick = { importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Load .json File", fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                        ) { Text(".json File", fontSize = 11.sp, color = CrusherColors.TextPrimary) }
+                        OutlinedButton(
+                            onClick = { scanQrCameraLauncher.launch(null) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                        ) { Text("Scan QR", fontSize = 11.sp, color = CrusherColors.AccentOrange) }
+                        OutlinedButton(
+                            onClick = { scanQrGalleryLauncher.launch("image/*") },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                        ) { Text("QR Image", fontSize = 11.sp, color = CrusherColors.TextPrimary) }
                     }
-                    if (parsedPreset != null) {
-                        val c = parsedPreset.config
-                        Text(
-                            text = "✓ ${parsedPreset.name} • THR ${c.thresholdDb.roundToInt()} dB • ATK ${c.attackMs.roundToInt()} ms • REL ${c.releaseMs.roundToInt()} ms",
-                            fontSize = 11.5.sp,
-                            color = CrusherColors.ConnectedGreen
-                        )
+                    if (!parsedPresets.isNullOrEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            parsedPresets.take(6).forEach { p ->
+                                val c = p.config
+                                Text(
+                                    text = "${p.name} • THR ${c.thresholdDb.roundToInt()} dB • ATK ${c.attackMs.roundToInt()} ms • REL ${c.releaseMs.roundToInt()} ms",
+                                    fontSize = 11.sp,
+                                    color = CrusherColors.ConnectedGreen
+                                )
+                            }
+                            if (parsedPresets.size > 6) {
+                                Text("+${parsedPresets.size - 6} more presets", fontSize = 10.5.sp, color = CrusherColors.TextSecondary)
+                            }
+                        }
                     } else if (parseError != null) {
                         Text(
                             text = parseError,
@@ -907,10 +1064,10 @@ fun CrusherMainScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = parsedPreset != null,
+                    enabled = !parsedPresets.isNullOrEmpty(),
                     onClick = {
-                        if (parsedPreset != null) {
-                            viewModel.onSaveImportedPreset(parsedPreset)
+                        if (!parsedPresets.isNullOrEmpty()) {
+                            viewModel.onSaveImportedPresets(parsedPresets)
                             showImportPresetDialog = false
                         }
                     }

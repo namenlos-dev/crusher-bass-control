@@ -433,6 +433,136 @@ class TestDesktopCrusherApp(unittest.TestCase):
         self.assertEqual(len(rt.match_battery_drop_rules([bat_rule], 22, 18)), 1)
         self.assertEqual(len(rt.match_battery_drop_rules([bat_rule], 18, 15)), 0)
 
+    def test_multi_preset_pack_qr_persistence_and_system_info_variables(self):
+        from models import (
+            BUILTIN_PRESETS,
+            PluginBlock,
+            PluginRule,
+            PluginTrigger,
+            PresetStorage,
+            export_presets_json,
+            export_presets_share_code,
+            import_presets_from_string,
+        )
+        from plugin_engine import PluginActionHost, PluginRuntimeEngine, PluginRuntimeState
+        from qr_util import encode_qr_matrix
+
+        # 1. Multi-preset pack export/import & QR matrix generation
+        chosen = BUILTIN_PRESETS[:2]
+        pack_code = export_presets_share_code(chosen)
+        self.assertTrue(pack_code.startswith("CRUSHER_PACK1:"))
+        parsed_pack, err = import_presets_from_string(pack_code)
+        self.assertIsNone(err)
+        self.assertEqual(len(parsed_pack), 2)
+        self.assertEqual(parsed_pack[0].name, chosen[0].name)
+
+        pack_json = export_presets_json(chosen)
+        parsed_json, err_j = import_presets_from_string(pack_json)
+        self.assertIsNone(err_j)
+        self.assertEqual(len(parsed_json), 2)
+
+        single_code = export_presets_share_code([chosen[0]])
+        qr_mat = encode_qr_matrix(single_code)
+        self.assertGreaterEqual(len(qr_mat), 21)
+        self.assertEqual(len(qr_mat), len(qr_mat[0]))
+
+        # 2. Full persistence round-trip & applying_preset_tuning preservation
+        with tempfile.TemporaryDirectory() as tmp:
+            st = PresetStorage(base_dir=Path(tmp))
+            cfg = st.load_active_config()
+            cfg.haptic_protection_enabled = True
+            cfg.auto_context_enabled = True
+            cfg.context_preset_map = {"MUSIC": chosen[0].id}
+            cfg.minimize_to_tray_on_close = False
+            merged = cfg.applying_preset_tuning(chosen[1].config)
+            self.assertTrue(merged.haptic_protection_enabled)
+            self.assertTrue(merged.auto_context_enabled)
+            self.assertEqual(merged.context_preset_map.get("MUSIC"), chosen[0].id)
+            self.assertFalse(merged.minimize_to_tray_on_close)
+
+            st.save_active_config(merged, chosen[1].id)
+            st.save_voice_control_enabled(True)
+            reloaded = PresetStorage(base_dir=Path(tmp))
+            r_cfg = reloaded.load_active_config()
+            self.assertTrue(r_cfg.haptic_protection_enabled)
+            self.assertTrue(r_cfg.auto_context_enabled)
+            self.assertFalse(r_cfg.minimize_to_tray_on_close)
+            self.assertTrue(reloaded.load_voice_control_enabled())
+
+        # 3. Nested IF/ELSE + System Info variables (time between overnight, device battery, foreground app)
+        spoken = []
+        notifs = []
+
+        class _SysHost(PluginActionHost):
+            def get_state(self):
+                return PluginRuntimeState(
+                    active_preset_name="Club Punch",
+                    is_bass_active=True,
+                    battery_percent=65,
+                    media_category="MUSIC",
+                    current_time="23:15",
+                    current_date="2026-12-17",
+                    device_battery_percent=14,
+                    is_device_charging=False,
+                    foreground_app="Spotify",
+                )
+
+            def play_audio_feedback(self, feedback_kind, message):
+                spoken.append(message)
+
+            def show_notification(self, title, message):
+                notifs.append(f"{title}|{message}")
+
+        nested = PluginRule(
+            id="rule_nested_sys",
+            name="Night Battery Check",
+            enabled=True,
+            trigger=PluginTrigger(kind="ON_CONNECT"),
+            blocks=[
+                PluginBlock(
+                    id="if_time",
+                    type="IF_ELSE",
+                    condition_kind="TIME_BETWEEN",
+                    condition_value="22:00",
+                    condition_value_2="07:00",
+                    then_blocks=[
+                        PluginBlock(
+                            id="if_bat",
+                            type="IF_ELSE",
+                            condition_kind="DEVICE_BATTERY_BELOW",
+                            condition_int=20,
+                            then_blocks=[
+                                PluginBlock(
+                                    id="tts_1",
+                                    type="AUDIO_FEEDBACK",
+                                    feedback_kind="TTS",
+                                    message="It is {time}, laptop battery is {device_battery}%, app {foreground_app}",
+                                )
+                            ],
+                        )
+                    ],
+                ),
+                PluginBlock(
+                    id="if_app",
+                    type="IF_ELSE",
+                    condition_kind="FOREGROUND_APP_IS",
+                    condition_value="Spotify",
+                    then_blocks=[
+                        PluginBlock(
+                            id="n_1",
+                            type="SHOW_NOTIFICATION",
+                            title="{active_preset}",
+                            message="Headset {headset_battery}% Bass {bass_state}",
+                        )
+                    ],
+                ),
+            ],
+        )
+        rt = PluginRuntimeEngine(_SysHost(), sleep_fn=lambda _s: None)
+        rt.execute_rule(nested)
+        self.assertEqual(spoken, ["It is 23:15, laptop battery is 14%, app Spotify"])
+        self.assertEqual(notifs, ["Club Punch|Headset 65% Bass ON"])
+
 
 if __name__ == "__main__":
     unittest.main()

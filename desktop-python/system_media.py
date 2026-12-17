@@ -236,6 +236,114 @@ class SystemMediaController:
                 pass
         return None
 
+    def get_host_system_info(self) -> dict:
+        """Returns host time/date, laptop battery % & charging state, and foreground app name."""
+        import datetime
+
+        now = datetime.datetime.now()
+        info: dict = {
+            "time": now.strftime("%H:%M"),
+            "date": now.strftime("%Y-%m-%d"),
+            "device_battery": None,
+            "device_charging": False,
+            "foreground_app": None,
+        }
+
+        # 1. Host Battery & Charging State
+        try:
+            import psutil  # type: ignore
+
+            bat = psutil.sensors_battery()
+            if bat is not None:
+                info["device_battery"] = int(round(bat.percent))
+                info["device_charging"] = bool(bat.power_plugged)
+        except Exception:
+            if sys.platform == "win32":
+                try:
+                    import ctypes
+
+                    class _SYSTEM_POWER_STATUS(ctypes.Structure):
+                        _fields_ = [
+                            ("ACLineStatus", ctypes.c_byte),
+                            ("BatteryFlag", ctypes.c_byte),
+                            ("BatteryLifePercent", ctypes.c_byte),
+                            ("SystemStatusFlag", ctypes.c_byte),
+                            ("BatteryLifeTime", ctypes.c_ulong),
+                            ("BatteryFullLifeTime", ctypes.c_ulong),
+                        ]
+
+                    st = _SYSTEM_POWER_STATUS()
+                    if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(st)):
+                        pct = int(st.BatteryLifePercent) & 0xFF
+                        if 0 <= pct <= 100:
+                            info["device_battery"] = pct
+                        info["device_charging"] = (int(st.ACLineStatus) == 1)
+                except Exception:
+                    pass
+            elif sys.platform == "darwin":
+                try:
+                    out = subprocess.check_output(["pmset", "-g", "batt"], text=True, timeout=1.5)
+                    import re
+
+                    m = re.search(r"(\d+)%", out)
+                    if m:
+                        info["device_battery"] = int(m.group(1))
+                    info["device_charging"] = ("ac power" in out.lower() or "charging" in out.lower())
+                except Exception:
+                    pass
+            else:
+                try:
+                    from pathlib import Path
+
+                    for bat_dir in sorted(Path("/sys/class/power_supply").glob("BAT*")):
+                        cap = (bat_dir / "capacity").read_text().strip()
+                        status = (bat_dir / "status").read_text().strip().lower()
+                        info["device_battery"] = int(cap)
+                        info["device_charging"] = status in ("charging", "full")
+                        break
+                except Exception:
+                    pass
+
+        # 2. Active Foreground App (best-effort, graceful fallback)
+        try:
+            if sys.platform == "win32":
+                import ctypes
+
+                user32 = ctypes.windll.user32
+                hwnd = user32.GetForegroundWindow()
+                if hwnd:
+                    pid = ctypes.c_ulong(0)
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    if pid.value:
+                        try:
+                            import psutil  # type: ignore
+
+                            info["foreground_app"] = psutil.Process(pid.value).name().removesuffix(".exe")
+                        except Exception:
+                            buf = ctypes.create_unicode_buffer(256)
+                            user32.GetWindowTextW(hwnd, buf, 256)
+                            if buf.value.strip():
+                                info["foreground_app"] = buf.value.strip()
+            elif sys.platform == "darwin":
+                out = subprocess.check_output(
+                    ["osascript", "-e", 'tell application "System Events" to get name of first application process whose frontmost is true'],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=1.5,
+                ).strip()
+                if out:
+                    info["foreground_app"] = out
+            elif shutil.which("xdotool"):
+                wid = subprocess.check_output(["xdotool", "getactivewindow"], stderr=subprocess.DEVNULL, text=True, timeout=1.0).strip()
+                if wid:
+                    name = subprocess.check_output(["xdotool", "getwindowname", wid], stderr=subprocess.DEVNULL, text=True, timeout=1.0).strip()
+                    if name:
+                        info["foreground_app"] = name
+        except Exception:
+            pass
+
+        return info
+
     def open_spotify(self) -> None:
         try:
             if sys.platform == "win32":

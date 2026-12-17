@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt, QTimer, Signal, QObject
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -72,11 +73,15 @@ from models import (
     ThresholdMode,
     export_preset_json,
     export_preset_share_code,
+    export_presets_json,
+    export_presets_share_code,
     import_preset_from_string,
+    import_presets_from_string,
 )
 from plugin_builder import PluginBuilderDialog
 from plugin_engine import PluginActionHost, PluginRuntimeEngine, PluginRuntimeState
 from profile_wizard import ProfileWizardDialog
+from qr_util import render_qr_pixmap
 from spectrum_widget import (
     HapticRingGauge,
     HeadsetIllustrationWidget,
@@ -1331,6 +1336,17 @@ class CrusherDesktopWindow(QMainWindow):
             self.ctx_combos[cat.name] = cb
         lay.addWidget(self.ctx_map_widget)
 
+        lay.addWidget(self._hairline())
+
+        # 7. User-Profile EQ Creator (Personal Bass Profile Wizard) — exclusively in Extras
+        self.wizard_title_lbl = QLabel("Sound Check / Profile Wizard")
+        self.wizard_title_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #F3F4F6; background: transparent;")
+        lay.addWidget(self.wizard_title_lbl)
+        self.wizard_btn = QPushButton("Sound Check / Profile Wizard")
+        self.wizard_btn.setObjectName("PrimaryBtn")
+        self.wizard_btn.clicked.connect(self._on_open_profile_wizard)
+        lay.addWidget(self.wizard_btn)
+
         return card
 
     def _build_app_card(self) -> QFrame:
@@ -1765,19 +1781,15 @@ class CrusherDesktopWindow(QMainWindow):
         hdr.addWidget(self.save_preset_btn)
         lay.addLayout(hdr)
 
-        # Profile Wizard + Import / Export row
+        # Preset Import / Export row (Profile Wizard is exclusively in Extras)
         io_row = QHBoxLayout()
         io_row.setSpacing(6)
-        self.wizard_btn = QPushButton("Sound Check / Wizard")
-        self.wizard_btn.setObjectName("Chip")
-        self.wizard_btn.clicked.connect(self._on_open_profile_wizard)
         self.export_preset_btn = QPushButton("Export")
         self.export_preset_btn.setObjectName("Chip")
         self.export_preset_btn.clicked.connect(self._on_export_preset_dialog)
         self.import_preset_btn = QPushButton("Import")
         self.import_preset_btn.setObjectName("Chip")
         self.import_preset_btn.clicked.connect(self._on_import_preset_dialog)
-        io_row.addWidget(self.wizard_btn, 2)
         io_row.addWidget(self.export_preset_btn, 1)
         io_row.addWidget(self.import_preset_btn, 1)
         lay.addLayout(io_row)
@@ -2071,50 +2083,125 @@ class CrusherDesktopWindow(QMainWindow):
         dlg.exec()
 
     def _on_wizard_save_preset(self, name: str, cfg: BassEngineConfig) -> None:
-        saved = self.storage.add_custom_preset(name, cfg)
-        self.config = cfg
+        merged = self.config.applying_preset_tuning(cfg)
+        saved = self.storage.add_custom_preset(name, merged)
+        self.config = merged
         self.active_preset_id = saved.id
         self._commit_config()
 
     def _on_export_preset_dialog(self) -> None:
         s = get_strings(self.config.language)
         presets = self.storage.list_presets()
-        active = next((p for p in presets if p.id == self.active_preset_id), None)
-        target = active or BassPreset(id="active", name="Current Profile", config=self.config, is_built_in=False)
-        share_code = export_preset_share_code(target)
-        json_text = export_preset_json(target)
-
         dlg = QDialog(self)
-        dlg.setWindowTitle(f"{s.get('preset_export_title', 'Export Preset')} — {target.name}")
-        dlg.setMinimumWidth(480)
+        dlg.setWindowTitle(s.get("preset_export_title", "Export Presets"))
+        dlg.setMinimumWidth(520)
         lay = QVBoxLayout(dlg)
         lay.setSpacing(10)
+
+        sel_row = QHBoxLayout()
+        sel_row.addWidget(QLabel(s.get("preset_select_export", "Select presets to export:")), 1)
+        b_all = QPushButton(s.get("btn_select_all", "Select All"))
+        b_all.setObjectName("Chip")
+        b_none = QPushButton(s.get("btn_clear", "Clear"))
+        b_none.setObjectName("Chip")
+        sel_row.addWidget(b_all)
+        sel_row.addWidget(b_none)
+        lay.addLayout(sel_row)
+
+        checks: List[Tuple[QCheckBox, BassPreset]] = []
+        chk_container = QWidget()
+        chk_lay = QVBoxLayout(chk_container)
+        chk_lay.setContentsMargins(0, 0, 0, 0)
+        chk_lay.setSpacing(4)
+        for p in presets:
+            cb = QCheckBox(p.name)
+            cb.setChecked(p.id == self.active_preset_id or (self.active_preset_id is None and len(checks) == 0))
+            chk_lay.addWidget(cb)
+            checks.append((cb, p))
+        lay.addWidget(chk_container)
+
         lay.addWidget(QLabel(s.get("preset_share_code_lbl", "Share Code (Base64):")))
-        code_box = QPlainTextEdit(share_code)
+        code_box = QPlainTextEdit()
         code_box.setReadOnly(True)
-        code_box.setFixedHeight(90)
+        code_box.setFixedHeight(84)
         lay.addWidget(code_box)
+
+        qr_lbl = QLabel("")
+        qr_lbl.setAlignment(Qt.AlignCenter)
+        qr_lbl.hide()
+        lay.addWidget(qr_lbl)
+
+        state_holder = {"code": "", "json": "", "chosen": []}
+
+        def _refresh_export() -> None:
+            chosen = [p for cb, p in checks if cb.isChecked()]
+            state_holder["chosen"] = chosen
+            if not chosen:
+                state_holder["code"] = ""
+                state_holder["json"] = ""
+                code_box.setPlainText("")
+                qr_lbl.hide()
+                return
+            code = export_presets_share_code(chosen)
+            jtxt = export_presets_json(chosen)
+            state_holder["code"] = code
+            state_holder["json"] = jtxt
+            code_box.setPlainText(code)
+            if qr_lbl.isVisible():
+                try:
+                    qr_lbl.setPixmap(render_qr_pixmap(code, 230))
+                except Exception as exc:
+                    qr_lbl.setText(str(exc))
+
+        for cb, _p in checks:
+            cb.toggled.connect(lambda _c: _refresh_export())
+        b_all.clicked.connect(lambda: [cb.setChecked(True) for cb, _ in checks])
+        b_none.clicked.connect(lambda: [cb.setChecked(False) for cb, _ in checks])
+        _refresh_export()
 
         row = QHBoxLayout()
         b_copy = QPushButton(s.get("btn_copy_code", "Copy Share Code"))
         b_copy.setObjectName("PrimaryBtn")
-        b_copy.clicked.connect(lambda: QApplication.clipboard().setText(share_code))
+        b_copy.clicked.connect(lambda: QApplication.clipboard().setText(state_holder["code"]) if state_holder["code"] else None)
         b_json = QPushButton(s.get("btn_save_json", "Save .json"))
         b_json.setObjectName("Chip")
 
         def _save_json() -> None:
-            path, _ = QFileDialog.getSaveFileName(
-                dlg, s.get("btn_save_json", "Save .json"), f"{target.name.replace(' ', '_')}.json", "JSON (*.json)"
-            )
+            if not state_holder["json"]:
+                return
+            chosen = state_holder["chosen"]
+            base = chosen[0].name.replace(" ", "_") if len(chosen) == 1 else "crusher_presets_pack"
+            path, _ = QFileDialog.getSaveFileName(dlg, s.get("btn_save_json", "Save .json"), f"{base}.json", "JSON (*.json)")
             if path:
-                Path(path).write_text(json_text, encoding="utf-8")
+                Path(path).write_text(state_holder["json"], encoding="utf-8")
 
         b_json.clicked.connect(_save_json)
+
+        b_qr = QPushButton(s.get("btn_show_qr", "QR Code"))
+        b_qr.setObjectName("Chip")
+
+        def _toggle_qr() -> None:
+            if qr_lbl.isVisible():
+                qr_lbl.hide()
+                b_qr.setText(s.get("btn_show_qr", "QR Code"))
+            else:
+                code = state_holder["code"]
+                if not code:
+                    return
+                try:
+                    qr_lbl.setPixmap(render_qr_pixmap(code, 230))
+                except Exception as exc:
+                    qr_lbl.setText(str(exc))
+                qr_lbl.show()
+                b_qr.setText(s.get("btn_hide_qr", "Hide QR"))
+
+        b_qr.clicked.connect(_toggle_qr)
         b_close = QPushButton(s.get("btn_close", "Close"))
         b_close.setObjectName("Chip")
         b_close.clicked.connect(dlg.accept)
         row.addWidget(b_copy)
         row.addWidget(b_json)
+        row.addWidget(b_qr)
         row.addStretch(1)
         row.addWidget(b_close)
         lay.addLayout(row)
@@ -2127,7 +2214,7 @@ class CrusherDesktopWindow(QMainWindow):
         dlg.setMinimumWidth(500)
         lay = QVBoxLayout(dlg)
         lay.setSpacing(10)
-        lay.addWidget(QLabel(s.get("preset_import_hint", "Paste a CRUSHER1:... share code or load a .json file:")))
+        lay.addWidget(QLabel(s.get("preset_import_hint", "Paste a CRUSHER1 / CRUSHER_PACK1 share code or load a .json file:")))
         inp = QPlainTextEdit()
         inp.setFixedHeight(110)
         lay.addWidget(inp)
@@ -2137,21 +2224,23 @@ class CrusherDesktopWindow(QMainWindow):
         preview_lbl.setWordWrap(True)
         lay.addWidget(preview_lbl)
 
-        parsed_holder: List[Optional[BassPreset]] = [None]
+        parsed_holder: List[Optional[List[BassPreset]]] = [None]
         b_apply = QPushButton(s.get("btn_import_apply", "Import & Apply"))
         b_apply.setObjectName("PrimaryBtn")
         b_apply.setEnabled(False)
 
         def _validate() -> None:
-            preset, err = import_preset_from_string(inp.toPlainText())
-            parsed_holder[0] = preset
-            if preset is not None:
-                c = preset.config
+            presets, err = import_presets_from_string(inp.toPlainText())
+            parsed_holder[0] = presets
+            if presets:
                 preview_lbl.setStyleSheet("color: #34D399; font-family: Consolas; font-size: 11.5px;")
-                preview_lbl.setText(
-                    f"✓ {preset.name}  |  Mode: {c.control_mode.value}  |  "
-                    f"THR: {c.threshold_db:.1f} dB  |  ATK: {c.attack_ms:.0f} ms  |  REL: {c.release_ms:.0f} ms"
-                )
+                lines = [
+                    f"{p.name} | THR {p.config.threshold_db:.1f} dB | ATK {p.config.attack_ms:.0f} ms | REL {p.config.release_ms:.0f} ms"
+                    for p in presets[:6]
+                ]
+                if len(presets) > 6:
+                    lines.append(f"+{len(presets) - 6} more presets")
+                preview_lbl.setText("\n".join(lines))
                 b_apply.setEnabled(True)
             else:
                 preview_lbl.setStyleSheet("color: #F87171; font-size: 11.5px;")
@@ -2166,10 +2255,15 @@ class CrusherDesktopWindow(QMainWindow):
                 inp.setPlainText(Path(path).read_text(encoding="utf-8"))
 
         def _do_import() -> None:
-            p = parsed_holder[0]
-            if p is not None:
-                saved = self.storage.add_custom_preset(p.name, p.config)
-                self._select_preset(saved)
+            plist = parsed_holder[0]
+            if plist:
+                first_saved = None
+                for p in plist:
+                    saved = self.storage.add_custom_preset(p.name, p.config)
+                    if first_saved is None:
+                        first_saved = saved
+                if first_saved is not None:
+                    self._select_preset(first_saved)
                 dlg.accept()
 
         b_apply.clicked.connect(_do_import)
@@ -2236,27 +2330,7 @@ class CrusherDesktopWindow(QMainWindow):
         self._commit_config()
 
     def _select_preset(self, preset: BassPreset) -> None:
-        current_lang = self.config.language
-        current_wheel_enabled = self.config.wheel_control_enabled
-        current_dsp = self.config.dsp_bass_boost
-        current_3d = self.config.spatial_3d_enabled
-        current_launch = self.config.start_at_launch
-        current_min = self.config.start_minimized
-        current_tray = self.config.minimize_to_tray_on_close
-        current_prot = self.config.haptic_protection_enabled
-        current_ctx_on = self.config.auto_context_enabled
-        current_ctx_map = dict(self.config.context_preset_map)
-        self.config = BassEngineConfig.from_dict(preset.config.to_dict())
-        self.config.language = current_lang
-        self.config.wheel_control_enabled = current_wheel_enabled
-        self.config.dsp_bass_boost = current_dsp
-        self.config.spatial_3d_enabled = current_3d
-        self.config.start_at_launch = current_launch
-        self.config.start_minimized = current_min
-        self.config.minimize_to_tray_on_close = current_tray
-        self.config.haptic_protection_enabled = current_prot
-        self.config.auto_context_enabled = current_ctx_on
-        self.config.context_preset_map = current_ctx_map
+        self.config = self.config.applying_preset_tuning(preset.config)
         self.active_preset_id = preset.id
         self._commit_config()
 
@@ -2445,6 +2519,7 @@ class CrusherDesktopWindow(QMainWindow):
     def _start_voice_pipeline(self) -> None:
         s = get_strings(self.config.language)
         self.voice_enabled = True
+        self.storage.save_voice_control_enabled(True)
         self.voice_toggle_btn.setChecked(True)
         if not self.bt.is_connected:
             self.voice_status_lbl.setText(s["voice_waiting_bt"])
@@ -2487,6 +2562,7 @@ class CrusherDesktopWindow(QMainWindow):
     def _stop_voice_pipeline(self) -> None:
         s = get_strings(self.config.language)
         self.voice_enabled = False
+        self.storage.save_voice_control_enabled(False)
         self.voice_toggle_btn.setChecked(False)
         self.bt.stop_voice_stream()
         if self.voice_engine:
@@ -3094,11 +3170,17 @@ class CrusherDesktopWindow(QMainWindow):
                     if p.id == win.active_preset_id:
                         active_name = p.name
                         break
+                sys_info = win.media.get_host_system_info()
                 return PluginRuntimeState(
                     active_preset_name=active_name,
                     is_bass_active=not win.is_paused,
                     battery_percent=win.headset_battery,
-                    media_category=win._last_auto_context,
+                    media_category=win._last_auto_context_cat,
+                    current_time=str(sys_info.get("time", "")),
+                    current_date=str(sys_info.get("date", "")),
+                    device_battery_percent=sys_info.get("device_battery"),
+                    is_device_charging=bool(sys_info.get("device_charging", False)),
+                    foreground_app=sys_info.get("foreground_app"),
                 )
 
             def apply_preset_by_name(self, preset_name: str) -> None:

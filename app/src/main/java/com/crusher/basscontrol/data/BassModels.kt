@@ -117,6 +117,22 @@ data class BassEngineConfig(
         const val SPECTRUM_MIN_HZ = 20f
         const val SPECTRUM_MAX_HZ = 200f
     }
+
+    /**
+     * Applies only the DSP tuning fields from [presetConfig] while preserving all
+     * global user settings (language, wheel, safety limiter, auto-context, notifications, etc.).
+     */
+    fun applyingPresetTuning(presetConfig: BassEngineConfig): BassEngineConfig = copy(
+        controlPoints = presetConfig.controlPoints,
+        thresholdPoints = presetConfig.thresholdPoints,
+        controlMode = presetConfig.controlMode,
+        thresholdMode = presetConfig.thresholdMode,
+        autoProfile = presetConfig.autoProfile,
+        thresholdDb = presetConfig.thresholdDb,
+        autoThresholdSensitivity = presetConfig.autoThresholdSensitivity,
+        attackMs = presetConfig.attackMs,
+        releaseMs = presetConfig.releaseMs
+    )
 }
 
 @Serializable
@@ -142,6 +158,13 @@ data class ShareablePresetPayload(
     val thresholdMode: String = ThresholdMode.AUTO.name,
     val autoProfile: String = AutoBassProfile.AUTO.name,
     val autoThresholdSensitivity: Float = 0.45f
+)
+
+@Serializable
+data class ShareablePresetPackPayload(
+    val schemaVersion: Int = 1,
+    val type: String = "crusher_preset_pack",
+    val presets: List<ShareablePresetPayload> = emptyList()
 )
 
 @Serializable
@@ -254,7 +277,11 @@ enum class PluginConditionKind {
     ACTIVE_PRESET_IS,
     BASS_IS_ON,
     BATTERY_BELOW,
-    MEDIA_CATEGORY_IS
+    MEDIA_CATEGORY_IS,
+    DEVICE_BATTERY_BELOW,
+    DEVICE_CHARGING,
+    FOREGROUND_APP_IS,
+    TIME_BETWEEN
 }
 
 @Serializable
@@ -288,6 +315,7 @@ data class PluginBlock(
     // Logic fields
     val conditionKind: PluginConditionKind = PluginConditionKind.BASS_IS_ON,
     val conditionValue: String = "",
+    val conditionValue2: String = "",
     val conditionInt: Int = 20,
     val thenBlocks: List<PluginBlock> = emptyList(),
     val elseBlocks: List<PluginBlock> = emptyList(),

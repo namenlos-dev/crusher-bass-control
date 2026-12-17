@@ -123,6 +123,11 @@ _STRINGS: Dict[AppLanguage, Dict[str, str]] = {
         "plugin_test_run": "Testen",
         "plugin_add_block": "Baustein andocken",
         "plugin_trigger_label": "WENN AUSLÖSER",
+        "preset_select_export": "Presets zum Exportieren auswählen:",
+        "btn_select_all": "Alle wählen",
+        "btn_clear": "Leeren",
+        "btn_show_qr": "QR-Code",
+        "btn_hide_qr": "QR ausblenden",
     },
     AppLanguage.EN: {
         "status_disconnected": "Disconnected • Ready for SPP",
@@ -238,6 +243,11 @@ _STRINGS: Dict[AppLanguage, Dict[str, str]] = {
         "plugin_test_run": "Test Run",
         "plugin_add_block": "Snap Block",
         "plugin_trigger_label": "WHEN TRIGGER",
+        "preset_select_export": "Select presets to export:",
+        "btn_select_all": "Select All",
+        "btn_clear": "Clear",
+        "btn_show_qr": "QR Code",
+        "btn_hide_qr": "Hide QR",
     },
     AppLanguage.ES: {
         "status_disconnected": "Desconectado • Listo para SPP",
@@ -353,6 +363,11 @@ _STRINGS: Dict[AppLanguage, Dict[str, str]] = {
         "plugin_test_run": "Probar",
         "plugin_add_block": "Añadir Bloque",
         "plugin_trigger_label": "CUANDO EVENTO",
+        "preset_select_export": "Selecciona presets para exportar:",
+        "btn_select_all": "Todos",
+        "btn_clear": "Limpiar",
+        "btn_show_qr": "Código QR",
+        "btn_hide_qr": "Ocultar QR",
     },
     AppLanguage.FR: {
         "status_disconnected": "Déconnecté • Prêt pour SPP",
@@ -468,6 +483,11 @@ _STRINGS: Dict[AppLanguage, Dict[str, str]] = {
         "plugin_test_run": "Tester",
         "plugin_add_block": "Ajouter un Bloc",
         "plugin_trigger_label": "QUAND DÉCLENCHEUR",
+        "preset_select_export": "Sélectionnez les presets à exporter :",
+        "btn_select_all": "Tout sélectionner",
+        "btn_clear": "Effacer",
+        "btn_show_qr": "Code QR",
+        "btn_hide_qr": "Masquer QR",
     },
 }
 

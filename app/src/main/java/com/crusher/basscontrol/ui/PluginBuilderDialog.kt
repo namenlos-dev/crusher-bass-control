@@ -10,13 +10,13 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,10 +26,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -39,13 +46,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -57,43 +71,46 @@ import androidx.compose.ui.window.DialogProperties
 import com.crusher.basscontrol.data.BassPreset
 import com.crusher.basscontrol.data.PluginBlock
 import com.crusher.basscontrol.data.PluginBlockType
+import com.crusher.basscontrol.data.PluginCodec
 import com.crusher.basscontrol.data.PluginConditionKind
 import com.crusher.basscontrol.data.PluginRule
+import com.crusher.basscontrol.data.PluginRuntimeEngine
 import com.crusher.basscontrol.data.PluginTrigger
 import com.crusher.basscontrol.data.PluginTriggerKind
 import com.crusher.basscontrol.ui.theme.CrusherColors
 import java.util.UUID
 
-private val BlockTriggerColor = Color(0xFFF59E0B) // Scratch Event Hat Amber
-private val BlockLogicColor = Color(0xFFA855F7)   // Scratch Control Purple
-private val BlockBassColor = Color(0xFF06B6D4)    // Bass DSP Cyan
-private val BlockSystemColor = Color(0xFF10B981)  // System / Feedback Emerald
+// Strict Companion Obsidian & Brushed-Aluminum Palette (zero emojis)
+private val TriggerAccent = CrusherColors.ThresholdAmber       // #D4A359 Champagne Gold
+private val LogicAccent = Color(0xFF9CA3AF)                    // Brushed Steel
+private val BassAccent = CrusherColors.AccentOrange            // #ECEEF2 Platinum
+private val SystemAccent = CrusherColors.ConnectedGreen        // #34D399 Emerald
 
-private fun blockColor(type: PluginBlockType): Color = when (type) {
-    PluginBlockType.IF_ELSE, PluginBlockType.WAIT_DELAY, PluginBlockType.CYCLE_PRESETS -> BlockLogicColor
-    PluginBlockType.APPLY_PRESET, PluginBlockType.TOGGLE_BASS, PluginBlockType.ADJUST_PARAMETER -> BlockBassColor
+private fun blockAccentColor(type: PluginBlockType): Color = when (type) {
+    PluginBlockType.IF_ELSE, PluginBlockType.WAIT_DELAY, PluginBlockType.CYCLE_PRESETS -> LogicAccent
+    PluginBlockType.APPLY_PRESET, PluginBlockType.TOGGLE_BASS, PluginBlockType.ADJUST_PARAMETER -> BassAccent
     PluginBlockType.MEDIA_CONTROL, PluginBlockType.LAUNCH_TARGET,
-    PluginBlockType.SHOW_NOTIFICATION, PluginBlockType.AUDIO_FEEDBACK -> BlockSystemColor
+    PluginBlockType.SHOW_NOTIFICATION, PluginBlockType.AUDIO_FEEDBACK -> SystemAccent
 }
 
 private fun blockShortLabel(type: PluginBlockType): String = when (type) {
     PluginBlockType.IF_ELSE -> "IF / ELSE"
-    PluginBlockType.WAIT_DELAY -> "WAIT (ms)"
+    PluginBlockType.WAIT_DELAY -> "WAIT (MS)"
     PluginBlockType.CYCLE_PRESETS -> "CYCLE PRESETS"
     PluginBlockType.APPLY_PRESET -> "APPLY PRESET"
-    PluginBlockType.TOGGLE_BASS -> "BASS ON/OFF"
+    PluginBlockType.TOGGLE_BASS -> "BASS ON / OFF"
     PluginBlockType.ADJUST_PARAMETER -> "ADJUST +/-"
     PluginBlockType.MEDIA_CONTROL -> "MEDIA / VOL"
-    PluginBlockType.LAUNCH_TARGET -> "LAUNCH APP/URL"
+    PluginBlockType.LAUNCH_TARGET -> "LAUNCH APP / URL"
     PluginBlockType.SHOW_NOTIFICATION -> "NOTIFICATION"
     PluginBlockType.AUDIO_FEEDBACK -> "CHIME / TTS"
 }
 
 private fun triggerShortLabel(kind: PluginTriggerKind): String = when (kind) {
     PluginTriggerKind.VOICE_PHRASE -> "Voice Phrase"
-    PluginTriggerKind.BUTTON_SINGLE -> "Button 1×"
-    PluginTriggerKind.BUTTON_DOUBLE -> "Button 2×"
-    PluginTriggerKind.BUTTON_TRIPLE -> "Button 3×"
+    PluginTriggerKind.BUTTON_SINGLE -> "Button 1x"
+    PluginTriggerKind.BUTTON_DOUBLE -> "Button 2x"
+    PluginTriggerKind.BUTTON_TRIPLE -> "Button 3x"
     PluginTriggerKind.BUTTON_LONG -> "Button Hold"
     PluginTriggerKind.WHEEL_UP -> "Wheel Up"
     PluginTriggerKind.WHEEL_DOWN -> "Wheel Down"
@@ -101,8 +118,97 @@ private fun triggerShortLabel(kind: PluginTriggerKind): String = when (kind) {
     PluginTriggerKind.BATTERY_BELOW -> "Battery < %"
 }
 
+private fun conditionShortLabel(kind: PluginConditionKind): String = when (kind) {
+    PluginConditionKind.BASS_IS_ON -> "Bass Is On"
+    PluginConditionKind.ACTIVE_PRESET_IS -> "Active Preset"
+    PluginConditionKind.BATTERY_BELOW -> "Headset Bat < %"
+    PluginConditionKind.MEDIA_CATEGORY_IS -> "Media Category"
+    PluginConditionKind.DEVICE_BATTERY_BELOW -> "Phone Bat < %"
+    PluginConditionKind.DEVICE_CHARGING -> "Phone Charging"
+    PluginConditionKind.FOREGROUND_APP_IS -> "Foreground App"
+    PluginConditionKind.TIME_BETWEEN -> "Time Between"
+}
+
+/** Identifies a drop target inside the block tree (root list or an IF_ELSE branch). */
+private data class DropZoneKey(
+    val parentBlockId: String?, // null = root
+    val branch: String,         // "ROOT" | "THEN" | "ELSE"
+    val index: Int
+)
+
+private fun containsBlockId(block: PluginBlock, targetId: String): Boolean {
+    if (block.id == targetId) return true
+    return block.thenBlocks.any { containsBlockId(it, targetId) } ||
+        block.elseBlocks.any { containsBlockId(it, targetId) }
+}
+
+private fun extractBlockById(blocks: List<PluginBlock>, targetId: String): Pair<PluginBlock?, List<PluginBlock>> {
+    var extracted: PluginBlock? = null
+    val out = mutableListOf<PluginBlock>()
+    for (b in blocks) {
+        if (b.id == targetId) {
+            extracted = b
+            continue
+        }
+        val (fromThen, newThen) = if (b.thenBlocks.isNotEmpty()) extractBlockById(b.thenBlocks, targetId) else null to b.thenBlocks
+        if (fromThen != null) extracted = fromThen
+        val (fromElse, newElse) = if (b.elseBlocks.isNotEmpty()) extractBlockById(b.elseBlocks, targetId) else null to b.elseBlocks
+        if (fromElse != null) extracted = fromElse
+        out += b.copy(thenBlocks = newThen, elseBlocks = newElse)
+    }
+    return extracted to out
+}
+
+private fun insertBlockAtZone(
+    blocks: List<PluginBlock>,
+    zone: DropZoneKey,
+    blockToInsert: PluginBlock
+): List<PluginBlock> {
+    if (zone.parentBlockId == null) {
+        val m = blocks.toMutableList()
+        val idx = zone.index.coerceIn(0, m.size)
+        m.add(idx, blockToInsert)
+        return m
+    }
+    return blocks.map { b ->
+        if (b.id == zone.parentBlockId && b.type == PluginBlockType.IF_ELSE) {
+            if (zone.branch == "THEN") {
+                val m = b.thenBlocks.toMutableList()
+                m.add(zone.index.coerceIn(0, m.size), blockToInsert)
+                b.copy(thenBlocks = m)
+            } else {
+                val m = b.elseBlocks.toMutableList()
+                m.add(zone.index.coerceIn(0, m.size), blockToInsert)
+                b.copy(elseBlocks = m)
+            }
+        } else {
+            b.copy(
+                thenBlocks = insertBlockAtZone(b.thenBlocks, zone, blockToInsert),
+                elseBlocks = insertBlockAtZone(b.elseBlocks, zone, blockToInsert)
+            )
+        }
+    }
+}
+
+private fun moveBlockToZone(
+    rootBlocks: List<PluginBlock>,
+    draggedBlockId: String,
+    zone: DropZoneKey
+): List<PluginBlock> {
+    val (extracted, withoutDragged) = extractBlockById(rootBlocks, draggedBlockId)
+    if (extracted == null) return rootBlocks
+    // Prevent dropping an IF/ELSE container inside itself or its own descendants
+    if (zone.parentBlockId != null && containsBlockId(extracted, zone.parentBlockId)) {
+        return rootBlocks
+    }
+    return insertBlockAtZone(withoutDragged, zone, extracted)
+}
+
 /**
- * Full-screen Scratch-style snap-together Visual Block Plugin Builder for Android.
+ * Full-screen Visual Block Plugin Builder for Android.
+ * - Matches Companion obsidian/aluminum design system with zero emojis.
+ * - Hoists local editable state to prevent Compose TextField cursor jumping on async saves.
+ * - Supports true pointer Drag-and-Drop reordering & arbitrary nested IF / ELSE blocks.
  */
 @Composable
 fun VisualPluginBuilderDialog(
@@ -117,12 +223,41 @@ fun VisualPluginBuilderDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedRuleId by remember(plugins) { mutableStateOf(plugins.firstOrNull()?.id) }
+
+    // Local hoisted state prevents async DataStore round-trips from resetting TextField cursor positions
+    var localPlugins by remember { mutableStateOf(plugins) }
+    var selectedRuleId by remember { mutableStateOf(plugins.firstOrNull()?.id) }
     var showImportDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var importInput by remember { mutableStateOf("") }
 
-    val selectedRule = plugins.firstOrNull { it.id == selectedRuleId }
+    // Active snap target for click-to-snap from palette (null = Root; Pair(ifBlockId, "THEN"|"ELSE"))
+    var activeSnapTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    // True pointer drag-and-drop state
+    var draggingBlockId by remember { mutableStateOf<String?>(null) }
+    var draggingBlockLabel by remember { mutableStateOf("") }
+    var hoveredZone by remember { mutableStateOf<DropZoneKey?>(null) }
+    val dropZoneBounds = remember { mutableStateMapOf<DropZoneKey, Rect>() }
+
+    val selectedRule = localPlugins.firstOrNull { it.id == selectedRuleId }
+
+    fun commitPlugins(next: List<PluginRule>) {
+        localPlugins = next
+        onSavePlugins(next)
+    }
+
+    fun updateRule(updated: PluginRule) {
+        commitPlugins(localPlugins.map { if (it.id == updated.id) updated else it })
+    }
+
+    fun findZoneAt(windowPos: Offset): DropZoneKey? {
+        // Prefer deepest (nested) drop zone if overlapping
+        return dropZoneBounds.entries
+            .filter { (_, rect) -> rect.inflate(18f).contains(windowPos) }
+            .maxByOrNull { (k, _) -> if (k.parentBlockId != null) 2 else 1 }
+            ?.key
+    }
 
     val exportJsonLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -151,15 +286,11 @@ fun VisualPluginBuilderDialog(
         }
     }
 
-    fun updateRule(updated: PluginRule) {
-        onSavePlugins(plugins.map { if (it.id == updated.id) updated else it })
-    }
-
     fun createNewRule() {
         val defaultPreset = presets.firstOrNull()?.name ?: "Club Punch"
         val newRule = PluginRule(
             id = "plugin_${UUID.randomUUID().toString().take(8)}",
-            name = "My Automation ${plugins.size + 1}",
+            name = "Automation ${localPlugins.size + 1}",
             enabled = true,
             trigger = PluginTrigger(kind = PluginTriggerKind.VOICE_PHRASE, phrase = "party mode"),
             blocks = listOf(
@@ -175,8 +306,9 @@ fun VisualPluginBuilderDialog(
                 )
             )
         )
-        onSavePlugins(plugins + newRule)
+        commitPlugins(localPlugins + newRule)
         selectedRuleId = newRule.id
+        activeSnapTarget = null
     }
 
     Dialog(
@@ -211,13 +343,31 @@ fun VisualPluginBuilderDialog(
                             color = CrusherColors.TextPrimary
                         )
                         Text(
-                            text = "${plugins.size} Rules • Scratch Block AST v1",
+                            text = "${localPlugins.size} Rules  •  AST v1  •  Drag handle to reorder or nest",
                             fontSize = 11.sp,
                             color = CrusherColors.TextSecondary
                         )
                     }
                     TextButton(onClick = onDismiss) {
                         Text(strings.btnBack, color = CrusherColors.AccentOrange)
+                    }
+                }
+
+                // Active Drag Indicator Banner
+                if (draggingBlockId != null) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = TriggerAccent.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, TriggerAccent)
+                    ) {
+                        Text(
+                            text = "Dragging: $draggingBlockLabel  —  drop onto any highlighted snap slot",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TriggerAccent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
                 }
 
@@ -236,7 +386,8 @@ fun VisualPluginBuilderDialog(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1.4f)
                     ) {
-                        Text(strings.pluginNewRule, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Text(" ${strings.pluginNewRule.removePrefix("+ ")}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                     OutlinedButton(
                         onClick = {
@@ -261,7 +412,7 @@ fun VisualPluginBuilderDialog(
                 }
 
                 // Horizontal Rule Selector Chips
-                if (plugins.isEmpty()) {
+                if (localPlugins.isEmpty()) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
@@ -282,16 +433,19 @@ fun VisualPluginBuilderDialog(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        plugins.forEach { rule ->
+                        localPlugins.forEach { rule ->
                             val isSel = rule.id == selectedRule?.id
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (isSel) CrusherColors.SurfaceElevated else CrusherColors.Surface,
                                 border = BorderStroke(
                                     width = if (isSel) 1.5.dp else 1.dp,
-                                    color = if (isSel) BlockTriggerColor else CrusherColors.Border
+                                    color = if (isSel) TriggerAccent else CrusherColors.Border
                                 ),
-                                modifier = Modifier.clickable { selectedRuleId = rule.id }
+                                modifier = Modifier.clickable {
+                                    selectedRuleId = rule.id
+                                    activeSnapTarget = null
+                                }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -302,7 +456,7 @@ fun VisualPluginBuilderDialog(
                                         modifier = Modifier
                                             .size(8.dp)
                                             .clip(RoundedCornerShape(4.dp))
-                                            .background(if (rule.enabled) BlockSystemColor else CrusherColors.TextMuted)
+                                            .background(if (rule.enabled) SystemAccent else CrusherColors.TextMuted)
                                     )
                                     Text(
                                         text = rule.name,
@@ -320,94 +474,149 @@ fun VisualPluginBuilderDialog(
 
                 // Active Rule Visual Block Canvas
                 if (selectedRule != null) {
-                    HorizontalDivider(color = CrusherColors.Border)
+                    key(selectedRule.id) {
+                        HorizontalDivider(color = CrusherColors.Border)
 
-                    // Rule Title + Enable + Duplicate + Test + Delete
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = selectedRule.name,
-                            onValueChange = { updateRule(selectedRule.copy(name = it.take(64))) },
-                            singleLine = true,
-                            label = { Text("Rule Name", fontSize = 10.sp) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = selectedRule.enabled,
-                            onCheckedChange = { updateRule(selectedRule.copy(enabled = it)) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = BlockSystemColor)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { onTestRun(selectedRule) },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        // Rule Title + Enable Switch
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("▶ ${strings.pluginTestRun}", fontSize = 11.sp, color = BlockSystemColor)
+                            OutlinedTextField(
+                                value = selectedRule.name,
+                                onValueChange = { updateRule(selectedRule.copy(name = it.take(64))) },
+                                singleLine = true,
+                                label = { Text("Rule Name", fontSize = 10.sp) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = selectedRule.enabled,
+                                onCheckedChange = { updateRule(selectedRule.copy(enabled = it)) },
+                                colors = SwitchDefaults.colors(checkedThumbColor = SystemAccent)
+                            )
                         }
-                        OutlinedButton(
-                            onClick = {
-                                val dup = selectedRule.copy(
-                                    id = "plugin_${UUID.randomUUID().toString().take(8)}",
-                                    name = "${selectedRule.name.take(54)} (Copy)"
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { onTestRun(selectedRule) },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = SystemAccent, modifier = Modifier.size(14.dp))
+                                Text(" ${strings.pluginTestRun}", fontSize = 11.sp, color = SystemAccent)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val dup = selectedRule.copy(
+                                        id = "plugin_${UUID.randomUUID().toString().take(8)}",
+                                        name = "${selectedRule.name.take(54)} (Copy)"
+                                    )
+                                    commitPlugins(localPlugins + dup)
+                                    selectedRuleId = dup.id
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CrusherColors.TextPrimary, modifier = Modifier.size(13.dp))
+                                Text(" ${strings.pluginDuplicate}", fontSize = 11.sp, color = CrusherColors.TextPrimary)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val remaining = localPlugins.filterNot { it.id == selectedRule.id }
+                                    commitPlugins(remaining)
+                                    selectedRuleId = remaining.firstOrNull()?.id
+                                    activeSnapTarget = null
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Delete", tint = Color(0xFFFF5252), modifier = Modifier.size(14.dp))
+                            }
+                        }
+
+                        // 1. TRIGGER HAT BLOCK
+                        TriggerHatBlockCard(
+                            trigger = selectedRule.trigger,
+                            label = strings.pluginTriggerLabel,
+                            onChange = { updateRule(selectedRule.copy(trigger = it)) }
+                        )
+
+                        // 2. DRAGGABLE & NESTABLE BLOCK STACK
+                        BlockStackEditor(
+                            blocks = selectedRule.blocks,
+                            parentBlockId = null,
+                            branchName = "ROOT",
+                            presets = presets,
+                            depth = 0,
+                            draggingBlockId = draggingBlockId,
+                            hoveredZone = hoveredZone,
+                            activeSnapTarget = activeSnapTarget,
+                            onSelectSnapTarget = { activeSnapTarget = it },
+                            onRegisterDropZone = { zone, rect -> dropZoneBounds[zone] = rect },
+                            onStartDrag = { id, lbl ->
+                                draggingBlockId = id
+                                draggingBlockLabel = lbl
+                            },
+                            onDragMove = { windowPos ->
+                                hoveredZone = findZoneAt(windowPos)
+                            },
+                            onEndDrag = {
+                                val dragged = draggingBlockId
+                                val target = hoveredZone
+                                if (dragged != null && target != null) {
+                                    val moved = moveBlockToZone(selectedRule.blocks, dragged, target)
+                                    updateRule(selectedRule.copy(blocks = moved))
+                                }
+                                draggingBlockId = null
+                                draggingBlockLabel = ""
+                                hoveredZone = null
+                            },
+                            onUpdateBlocks = { updateRule(selectedRule.copy(blocks = it)) }
+                        )
+
+                        // 3. CLICK-TO-SNAP BLOCK PALETTE (snaps to Root or selected IF/ELSE branch)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val targetLabel = activeSnapTarget?.let { (_, br) -> "Target: $br Branch" } ?: "Target: Main Stack"
+                            Text(
+                                text = "${strings.pluginAddBlock}  ($targetLabel)",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CrusherColors.TextSecondary
+                            )
+                            if (activeSnapTarget != null) {
+                                Text(
+                                    text = "Reset to Main",
+                                    fontSize = 11.sp,
+                                    color = TriggerAccent,
+                                    modifier = Modifier.clickable { activeSnapTarget = null }
                                 )
-                                onSavePlugins(plugins + dup)
-                                selectedRuleId = dup.id
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(strings.pluginDuplicate, fontSize = 11.sp, color = CrusherColors.TextPrimary)
+                            }
                         }
-                        OutlinedButton(
-                            onClick = {
-                                val remaining = plugins.filterNot { it.id == selectedRule.id }
-                                onSavePlugins(remaining)
-                                selectedRuleId = remaining.firstOrNull()?.id
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text("✕", fontSize = 11.sp, color = Color(0xFFFF5252))
-                        }
+                        BlockPaletteGrid(
+                            onSnapBlock = { blockType ->
+                                val fresh = createDefaultBlock(blockType, presets)
+                                val target = activeSnapTarget
+                                val updatedBlocks = if (target == null) {
+                                    selectedRule.blocks + fresh
+                                } else {
+                                    insertBlockAtZone(
+                                        selectedRule.blocks,
+                                        DropZoneKey(target.first, target.second, Int.MAX_VALUE),
+                                        fresh
+                                    )
+                                }
+                                updateRule(selectedRule.copy(blocks = updatedBlocks))
+                            }
+                        )
                     }
-
-                    // 1. SCRATCH HAT BLOCK (TRIGGER)
-                    TriggerHatBlockCard(
-                        trigger = selectedRule.trigger,
-                        label = strings.pluginTriggerLabel,
-                        onChange = { updateRule(selectedRule.copy(trigger = it)) }
-                    )
-
-                    // 2. SNAPPED BLOCK STACK
-                    BlockStackEditor(
-                        blocks = selectedRule.blocks,
-                        presets = presets,
-                        depth = 0,
-                        onUpdateBlocks = { updateRule(selectedRule.copy(blocks = it)) }
-                    )
-
-                    // 3. CLICK-TO-SNAP BLOCK PALETTE
-                    Text(
-                        text = strings.pluginAddBlock,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = CrusherColors.TextSecondary
-                    )
-                    BlockPaletteGrid(
-                        onSnapBlock = { blockType ->
-                            val fresh = createDefaultBlock(blockType, presets)
-                            updateRule(selectedRule.copy(blocks = selectedRule.blocks + fresh))
-                        }
-                    )
                 }
             }
         }
@@ -497,12 +706,12 @@ fun VisualPluginBuilderDialog(
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = CrusherColors.Background,
-                            border = BorderStroke(1.dp, BlockSystemColor)
+                            border = BorderStroke(1.dp, SystemAccent)
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
-                                Text("✓ Valid Plugin: ${rule.name}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BlockSystemColor)
+                                Text("Valid Plugin: ${rule.name}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = SystemAccent)
                                 Text(
-                                    text = "Trigger: ${triggerShortLabel(rule.trigger.kind)} • ${rule.blocks.size} blocks",
+                                    text = "Trigger: ${triggerShortLabel(rule.trigger.kind)}  •  ${rule.blocks.size} blocks",
                                     fontSize = 11.sp,
                                     color = CrusherColors.TextSecondary
                                 )
@@ -510,7 +719,7 @@ fun VisualPluginBuilderDialog(
                         }
                     }?.onFailure { err ->
                         Text(
-                            text = "✗ ${err.message ?: "Invalid plugin format"}",
+                            text = err.message ?: "Invalid plugin format",
                             fontSize = 11.sp,
                             color = Color(0xFFFF5252)
                         )
@@ -522,7 +731,7 @@ fun VisualPluginBuilderDialog(
                     onClick = {
                         parsed?.getOrNull()?.let { imported ->
                             val withFreshId = imported.copy(id = "plugin_${UUID.randomUUID().toString().take(8)}")
-                            onSavePlugins(plugins + withFreshId)
+                            commitPlugins(localPlugins + withFreshId)
                             selectedRuleId = withFreshId.id
                             showImportDialog = false
                         }
@@ -549,6 +758,7 @@ private fun createDefaultBlock(type: PluginBlockType, presets: List<BassPreset>)
         type = type,
         conditionKind = PluginConditionKind.BASS_IS_ON,
         conditionValue = firstPreset,
+        conditionValue2 = "07:00",
         conditionInt = 25,
         delayMs = 500,
         presetNames = listOf(firstPreset, secondPreset),
@@ -559,7 +769,7 @@ private fun createDefaultBlock(type: PluginBlockType, presets: List<BassPreset>)
         mediaAction = "PLAY_PAUSE",
         targetUri = "https://open.spotify.com",
         title = "Crusher ANC 2",
-        message = "Automation triggered",
+        message = "Time is {time}, phone battery {device_battery}%",
         feedbackKind = "CHIME"
     )
 }
@@ -572,16 +782,17 @@ private fun TriggerHatBlockCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 8.dp, bottomEnd = 8.dp),
-        color = BlockTriggerColor.copy(alpha = 0.16f),
-        border = BorderStroke(1.5.dp, BlockTriggerColor)
+        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 8.dp, bottomEnd = 8.dp),
+        color = CrusherColors.Surface,
+        border = BorderStroke(1.5.dp, TriggerAccent)
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = "⚡ $label",
+                text = label,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = BlockTriggerColor
+                letterSpacing = 0.8.sp,
+                color = TriggerAccent
             )
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -591,7 +802,7 @@ private fun TriggerHatBlockCard(
                     val active = trigger.kind == kind
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = if (active) BlockTriggerColor else CrusherColors.Surface,
+                        color = if (active) TriggerAccent else CrusherColors.SurfaceElevated,
                         modifier = Modifier.clickable { onChange(trigger.copy(kind = kind)) }
                     ) {
                         Text(
@@ -614,7 +825,7 @@ private fun TriggerHatBlockCard(
                 )
             } else if (trigger.kind == PluginTriggerKind.BATTERY_BELOW) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Battery < ${trigger.thresholdPercent}%", fontSize = 12.sp, color = CrusherColors.TextPrimary)
+                    Text("Headset Battery < ${trigger.thresholdPercent}%", fontSize = 12.sp, color = CrusherColors.TextPrimary)
                     OutlinedButton(onClick = { onChange(trigger.copy(thresholdPercent = (trigger.thresholdPercent - 5).coerceIn(5, 95))) }) {
                         Text("-5%", fontSize = 11.sp)
                     }
@@ -628,48 +839,114 @@ private fun TriggerHatBlockCard(
 }
 
 @Composable
-private fun BlockStackEditor(
-    blocks: List<PluginBlock>,
-    presets: List<BassPreset>,
-    depth: Int,
-    onUpdateBlocks: (List<PluginBlock>) -> Unit
+private fun DropSlot(
+    zone: DropZoneKey,
+    isDragging: Boolean,
+    isHovered: Boolean,
+    onRegisterDropZone: (DropZoneKey, Rect) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        blocks.forEachIndexed { index, block ->
-            // Scratch Snap Notch Connector
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(if (isDragging) 14.dp else 4.dp)
+            .onGloballyPositioned { coords -> onRegisterDropZone(zone, coords.boundsInWindow()) },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (isDragging) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isHovered) 5.dp else 2.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (isHovered) TriggerAccent else CrusherColors.Border)
+            )
+        } else {
             Box(
                 modifier = Modifier
                     .padding(start = 18.dp)
-                    .width(18.dp)
-                    .height(5.dp)
+                    .width(16.dp)
+                    .height(3.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(blockColor(block.type).copy(alpha = 0.7f))
+                    .background(CrusherColors.Border)
             )
-            SnappedBlockCard(
-                block = block,
-                presets = presets,
-                depth = depth,
-                canMoveUp = index > 0,
-                canMoveDown = index < blocks.lastIndex,
-                onMoveUp = {
-                    val mutable = blocks.toMutableList()
-                    val item = mutable.removeAt(index)
-                    mutable.add(index - 1, item)
-                    onUpdateBlocks(mutable)
-                },
-                onMoveDown = {
-                    val mutable = blocks.toMutableList()
-                    val item = mutable.removeAt(index)
-                    mutable.add(index + 1, item)
-                    onUpdateBlocks(mutable)
-                },
-                onDelete = {
-                    onUpdateBlocks(blocks.filterIndexed { i, _ -> i != index })
-                },
-                onUpdate = { updated ->
-                    onUpdateBlocks(blocks.mapIndexed { i, b -> if (i == index) updated else b })
-                }
-            )
+        }
+    }
+}
+
+@Composable
+private fun BlockStackEditor(
+    blocks: List<PluginBlock>,
+    parentBlockId: String?,
+    branchName: String,
+    presets: List<BassPreset>,
+    depth: Int,
+    draggingBlockId: String?,
+    hoveredZone: DropZoneKey?,
+    activeSnapTarget: Pair<String, String>?,
+    onSelectSnapTarget: (Pair<String, String>?) -> Unit,
+    onRegisterDropZone: (DropZoneKey, Rect) -> Unit,
+    onStartDrag: (String, String) -> Unit,
+    onDragMove: (Offset) -> Unit,
+    onEndDrag: () -> Unit,
+    onUpdateBlocks: (List<PluginBlock>) -> Unit
+) {
+    val isDragging = draggingBlockId != null
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        val topZone = DropZoneKey(parentBlockId, branchName, 0)
+        DropSlot(topZone, isDragging, hoveredZone == topZone, onRegisterDropZone)
+
+        blocks.forEachIndexed { index, block ->
+            key(block.id) {
+                SnappedBlockCard(
+                    block = block,
+                    presets = presets,
+                    depth = depth,
+                    isBeingDragged = draggingBlockId == block.id,
+                    draggingBlockId = draggingBlockId,
+                    hoveredZone = hoveredZone,
+                    activeSnapTarget = activeSnapTarget,
+                    onSelectSnapTarget = onSelectSnapTarget,
+                    onRegisterDropZone = onRegisterDropZone,
+                    onStartDrag = onStartDrag,
+                    onDragMove = onDragMove,
+                    onEndDrag = onEndDrag,
+                    onDelete = {
+                        onUpdateBlocks(blocks.filterNot { it.id == block.id })
+                    },
+                    onUpdate = { updated ->
+                        onUpdateBlocks(blocks.map { if (it.id == block.id) updated else it })
+                    }
+                )
+                val afterZone = DropZoneKey(parentBlockId, branchName, index + 1)
+                DropSlot(afterZone, isDragging, hoveredZone == afterZone, onRegisterDropZone)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemVariableChipsRow(onInsertToken: (String) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        PluginRuntimeEngine.AVAILABLE_VARIABLES.forEach { token ->
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = CrusherColors.Background,
+                border = BorderStroke(1.dp, CrusherColors.Border),
+                modifier = Modifier.clickable { onInsertToken(token) }
+            ) {
+                Text(
+                    text = token,
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = TriggerAccent,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
         }
     }
 }
@@ -679,41 +956,80 @@ private fun SnappedBlockCard(
     block: PluginBlock,
     presets: List<BassPreset>,
     depth: Int,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
+    isBeingDragged: Boolean,
+    draggingBlockId: String?,
+    hoveredZone: DropZoneKey?,
+    activeSnapTarget: Pair<String, String>?,
+    onSelectSnapTarget: (Pair<String, String>?) -> Unit,
+    onRegisterDropZone: (DropZoneKey, Rect) -> Unit,
+    onStartDrag: (String, String) -> Unit,
+    onDragMove: (Offset) -> Unit,
+    onEndDrag: () -> Unit,
     onDelete: () -> Unit,
     onUpdate: (PluginBlock) -> Unit
 ) {
-    val accent = blockColor(block.type)
+    val accent = blockAccentColor(block.type)
+    var handleWindowPos by remember { mutableStateOf(Offset.Zero) }
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
-        color = accent.copy(alpha = 0.12f),
-        border = BorderStroke(1.2.dp, accent)
+        color = if (isBeingDragged) CrusherColors.SurfaceElevated else CrusherColors.Surface,
+        border = BorderStroke(if (isBeingDragged) 1.6.dp else 1.dp, if (isBeingDragged) TriggerAccent else accent.copy(alpha = 0.55f))
     ) {
-        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = blockShortLabel(block.type),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = accent
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (canMoveUp) {
-                        Text("▲", fontSize = 12.sp, color = CrusherColors.TextPrimary, modifier = Modifier.clickable { onMoveUp() }.padding(4.dp))
-                    }
-                    if (canMoveDown) {
-                        Text("▼", fontSize = 12.sp, color = CrusherColors.TextPrimary, modifier = Modifier.clickable { onMoveDown() }.padding(4.dp))
-                    }
-                    Text("✕", fontSize = 12.sp, color = Color(0xFFFF5252), modifier = Modifier.clickable { onDelete() }.padding(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Drag Handle (true pointer drag-and-drop)
+                    Icon(
+                        imageVector = Icons.Rounded.DragIndicator,
+                        contentDescription = "Drag block",
+                        tint = CrusherColors.TextSecondary,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .onGloballyPositioned { coords ->
+                                handleWindowPos = coords.boundsInWindow().center
+                            }
+                            .pointerInput(block.id) {
+                                var pointerWindow = Offset.Zero
+                                detectDragGestures(
+                                    onDragStart = { startOffset ->
+                                        pointerWindow = handleWindowPos + startOffset
+                                        onStartDrag(block.id, blockShortLabel(block.type))
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        pointerWindow += dragAmount
+                                        onDragMove(pointerWindow)
+                                    },
+                                    onDragEnd = { onEndDrag() },
+                                    onDragCancel = { onEndDrag() }
+                                )
+                            }
+                    )
+                    Text(
+                        text = blockShortLabel(block.type),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.6.sp,
+                        color = accent
+                    )
                 }
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Remove block",
+                    tint = Color(0xFFFF5252),
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clickable { onDelete() }
+                )
             }
 
             when (block.type) {
@@ -726,7 +1042,7 @@ private fun SnappedBlockCard(
                             val sel = block.presetName.equals(p.name, ignoreCase = true)
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (sel) accent else CrusherColors.Surface,
+                                color = if (sel) accent else CrusherColors.SurfaceElevated,
                                 modifier = Modifier.clickable { onUpdate(block.copy(presetName = p.name)) }
                             ) {
                                 Text(
@@ -746,7 +1062,7 @@ private fun SnappedBlockCard(
                             val sel = block.bassAction == act
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (sel) accent else CrusherColors.Surface,
+                                color = if (sel) accent else CrusherColors.SurfaceElevated,
                                 modifier = Modifier.clickable { onUpdate(block.copy(bassAction = act)) }
                             ) {
                                 Text(
@@ -771,7 +1087,7 @@ private fun SnappedBlockCard(
                             val sel = block.paramTarget == t
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (sel) accent else CrusherColors.Surface,
+                                color = if (sel) accent else CrusherColors.SurfaceElevated,
                                 modifier = Modifier.clickable { onUpdate(block.copy(paramTarget = t)) }
                             ) {
                                 Text(
@@ -801,9 +1117,11 @@ private fun SnappedBlockCard(
                 }
 
                 PluginBlockType.CYCLE_PRESETS -> {
+                    var rawText by remember(block.id) { mutableStateOf(block.presetNames.joinToString(", ")) }
                     OutlinedTextField(
-                        value = block.presetNames.joinToString(", "),
+                        value = rawText,
                         onValueChange = { raw ->
+                            rawText = raw
                             onUpdate(block.copy(presetNames = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }))
                         },
                         singleLine = true,
@@ -821,7 +1139,7 @@ private fun SnappedBlockCard(
                             val sel = block.mediaAction == act
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (sel) accent else CrusherColors.Surface,
+                                color = if (sel) accent else CrusherColors.SurfaceElevated,
                                 modifier = Modifier.clickable { onUpdate(block.copy(mediaAction = act)) }
                             ) {
                                 Text(
@@ -857,9 +1175,12 @@ private fun SnappedBlockCard(
                         value = block.message,
                         onValueChange = { onUpdate(block.copy(message = it)) },
                         singleLine = true,
-                        label = { Text("Message", fontSize = 10.sp) },
+                        label = { Text("Message (supports {time}, {device_battery}, ...)", fontSize = 10.sp) },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    SystemVariableChipsRow { tok ->
+                        onUpdate(block.copy(message = if (block.message.isBlank()) tok else "${block.message} $tok"))
+                    }
                 }
 
                 PluginBlockType.AUDIO_FEEDBACK -> {
@@ -868,7 +1189,7 @@ private fun SnappedBlockCard(
                             val sel = block.feedbackKind == kind
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (sel) accent else CrusherColors.Surface,
+                                color = if (sel) accent else CrusherColors.SurfaceElevated,
                                 modifier = Modifier.clickable { onUpdate(block.copy(feedbackKind = kind)) }
                             ) {
                                 Text(
@@ -885,9 +1206,12 @@ private fun SnappedBlockCard(
                             value = block.message,
                             onValueChange = { onUpdate(block.copy(message = it)) },
                             singleLine = true,
-                            label = { Text("TTS Spoken Text", fontSize = 10.sp) },
+                            label = { Text("TTS Text (supports {time}, {device_battery}, ...)", fontSize = 10.sp) },
                             modifier = Modifier.fillMaxWidth()
                         )
+                        SystemVariableChipsRow { tok ->
+                            onUpdate(block.copy(message = if (block.message.isBlank()) tok else "${block.message} $tok"))
+                        }
                     }
                 }
 
@@ -900,106 +1224,134 @@ private fun SnappedBlockCard(
                             val sel = block.conditionKind == ck
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (sel) accent else CrusherColors.Surface,
+                                color = if (sel) TriggerAccent else CrusherColors.SurfaceElevated,
                                 modifier = Modifier.clickable { onUpdate(block.copy(conditionKind = ck)) }
                             ) {
                                 Text(
-                                    ck.name,
+                                    conditionShortLabel(ck),
                                     fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = if (sel) Color(0xFF0A0B0D) else CrusherColors.TextPrimary,
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
                                 )
                             }
                         }
                     }
+
                     when (block.conditionKind) {
-                        PluginConditionKind.ACTIVE_PRESET_IS, PluginConditionKind.MEDIA_CATEGORY_IS -> {
+                        PluginConditionKind.ACTIVE_PRESET_IS,
+                        PluginConditionKind.MEDIA_CATEGORY_IS,
+                        PluginConditionKind.FOREGROUND_APP_IS -> {
+                            val lbl = when (block.conditionKind) {
+                                PluginConditionKind.MEDIA_CATEGORY_IS -> "Category (MUSIC / VIDEO / VOICE)"
+                                PluginConditionKind.FOREGROUND_APP_IS -> "App Name (e.g. Spotify, YouTube)"
+                                else -> "Preset Name"
+                            }
                             OutlinedTextField(
                                 value = block.conditionValue,
                                 onValueChange = { onUpdate(block.copy(conditionValue = it)) },
                                 singleLine = true,
-                                label = {
-                                    Text(
-                                        if (block.conditionKind == PluginConditionKind.MEDIA_CATEGORY_IS)
-                                            "Category (MUSIC / VIDEO / VOICE)"
-                                        else "Preset Name",
-                                        fontSize = 10.sp
-                                    )
-                                },
+                                label = { Text(lbl, fontSize = 10.sp) },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        PluginConditionKind.BATTERY_BELOW -> {
+
+                        PluginConditionKind.TIME_BETWEEN -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(
+                                    value = block.conditionValue,
+                                    onValueChange = { onUpdate(block.copy(conditionValue = it.take(5))) },
+                                    singleLine = true,
+                                    label = { Text("From (HH:mm)", fontSize = 10.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = block.conditionValue2,
+                                    onValueChange = { onUpdate(block.copy(conditionValue2 = it.take(5))) },
+                                    singleLine = true,
+                                    label = { Text("To (HH:mm)", fontSize = 10.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        PluginConditionKind.BATTERY_BELOW,
+                        PluginConditionKind.DEVICE_BATTERY_BELOW -> {
+                            val prefix = if (block.conditionKind == PluginConditionKind.DEVICE_BATTERY_BELOW) "Phone Battery" else "Headset Battery"
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Battery < ${block.conditionInt}%", fontSize = 11.sp, color = CrusherColors.TextPrimary)
+                                Text("$prefix < ${block.conditionInt}%", fontSize = 11.sp, color = CrusherColors.TextPrimary)
                                 OutlinedButton(onClick = { onUpdate(block.copy(conditionInt = (block.conditionInt - 5).coerceIn(5, 95))) }) { Text("-5%", fontSize = 10.sp) }
                                 OutlinedButton(onClick = { onUpdate(block.copy(conditionInt = (block.conditionInt + 5).coerceIn(5, 95))) }) { Text("+5%", fontSize = 10.sp) }
                             }
                         }
-                        PluginConditionKind.BASS_IS_ON -> Unit
+
+                        PluginConditionKind.BASS_IS_ON,
+                        PluginConditionKind.DEVICE_CHARGING -> Unit
                     }
 
-                    if (depth < 2) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 10.dp)
-                                .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                                .padding(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                    // Arbitrary Nested IF (THEN) & ELSE Branches (drag any block in/out or snap from palette)
+                    if (depth < PluginCodec.MAX_NESTING_DEPTH) {
+                        listOf("THEN" to block.thenBlocks, "ELSE" to block.elseBlocks).forEach { (branch, childBlocks) ->
+                            val isSelectedTarget = activeSnapTarget == (block.id to branch)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 8.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(CrusherColors.Background)
+                                    .border(
+                                        width = if (isSelectedTarget) 1.5.dp else 1.dp,
+                                        color = if (isSelectedTarget) TriggerAccent else CrusherColors.Border,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .padding(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text("THEN", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = accent)
-                                Text(
-                                    "+ Add Action",
-                                    fontSize = 10.sp,
-                                    color = BlockBassColor,
-                                    modifier = Modifier.clickable {
-                                        onUpdate(block.copy(thenBlocks = block.thenBlocks + createDefaultBlock(PluginBlockType.TOGGLE_BASS, presets)))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (branch == "THEN") "IF BODY (THEN)" else "ELSE BODY",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.6.sp,
+                                        color = if (isSelectedTarget) TriggerAccent else CrusherColors.TextSecondary
+                                    )
+                                    Text(
+                                        text = if (isSelectedTarget) "Target Active" else "Select for Palette",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isSelectedTarget) TriggerAccent else CrusherColors.AccentOrange,
+                                        modifier = Modifier.clickable {
+                                            onSelectSnapTarget(if (isSelectedTarget) null else (block.id to branch))
+                                        }
+                                    )
+                                }
+                                BlockStackEditor(
+                                    blocks = childBlocks,
+                                    parentBlockId = block.id,
+                                    branchName = branch,
+                                    presets = presets,
+                                    depth = depth + 1,
+                                    draggingBlockId = draggingBlockId,
+                                    hoveredZone = hoveredZone,
+                                    activeSnapTarget = activeSnapTarget,
+                                    onSelectSnapTarget = onSelectSnapTarget,
+                                    onRegisterDropZone = onRegisterDropZone,
+                                    onStartDrag = onStartDrag,
+                                    onDragMove = onDragMove,
+                                    onEndDrag = onEndDrag,
+                                    onUpdateBlocks = { updatedChildren ->
+                                        if (branch == "THEN") {
+                                            onUpdate(block.copy(thenBlocks = updatedChildren))
+                                        } else {
+                                            onUpdate(block.copy(elseBlocks = updatedChildren))
+                                        }
                                     }
                                 )
                             }
-                            BlockStackEditor(
-                                blocks = block.thenBlocks,
-                                presets = presets,
-                                depth = depth + 1,
-                                onUpdateBlocks = { onUpdate(block.copy(thenBlocks = it)) }
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 10.dp)
-                                .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                                .padding(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("ELSE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = accent)
-                                Text(
-                                    "+ Add Action",
-                                    fontSize = 10.sp,
-                                    color = BlockBassColor,
-                                    modifier = Modifier.clickable {
-                                        onUpdate(block.copy(elseBlocks = block.elseBlocks + createDefaultBlock(PluginBlockType.AUDIO_FEEDBACK, presets)))
-                                    }
-                                )
-                            }
-                            BlockStackEditor(
-                                blocks = block.elseBlocks,
-                                presets = presets,
-                                depth = depth + 1,
-                                onUpdateBlocks = { onUpdate(block.copy(elseBlocks = it)) }
-                            )
                         }
                     }
                 }
@@ -1018,14 +1370,14 @@ private fun BlockPaletteGrid(onSnapBlock: (PluginBlockType) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 rowItems.forEach { type ->
-                    val c = blockColor(type)
+                    val c = blockAccentColor(type)
                     Surface(
                         modifier = Modifier
                             .weight(1f)
                             .clickable { onSnapBlock(type) },
                         shape = RoundedCornerShape(10.dp),
-                        color = c.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, c.copy(alpha = 0.7f))
+                        color = CrusherColors.Surface,
+                        border = BorderStroke(1.dp, c.copy(alpha = 0.55f))
                     ) {
                         Text(
                             text = "+ ${blockShortLabel(type)}",
