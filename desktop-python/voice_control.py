@@ -240,11 +240,13 @@ class SkullVoiceEngine:
         on_wake_word: Callable[[], None],
         on_timeout: Callable[[], None],
         on_command: Callable[[VoiceCommand], None],
+        on_custom_transcript: Optional[Callable[[str], bool]] = None,
     ) -> None:
         self.on_status = on_status
         self.on_wake_word = on_wake_word
         self.on_timeout = on_timeout
         self.on_command = on_command
+        self.on_custom_transcript = on_custom_transcript
 
         self._model = None
         self._rec = None
@@ -313,7 +315,19 @@ class SkullVoiceEngine:
             if cmd is not None:
                 self._trigger(cmd)
                 self._rec.Reset()
+            elif self.on_custom_transcript and self.on_custom_transcript(cleaned):
+                self._window_until_s = 0.0
+                self._last_transcript = ""
+                self.on_status("executed", f"Plugin: {cleaned}")
+                self._rec.Reset()
             return
+
+        if (now - self._last_direct_s) >= self.DIRECT_COOLDOWN_S and self.on_custom_transcript:
+            if self.on_custom_transcript(text):
+                self._last_direct_s = now
+                self.on_status("executed", f"Plugin: {text}")
+                self._rec.Reset()
+                return
 
         if VoiceCommandParser.contains_wake_word(text):
             rem = VoiceCommandParser.strip_wake_word(text)

@@ -701,6 +701,21 @@ class FrequencyBoostEngine(
     private var stabilizerPeakEma = 75f
     private var aftershockLevel = 0f
     private var aftershockTsMs = -1L
+    private var subHoldEma = 0f
+    @Volatile
+    private var headsetBatteryPercent: Int? = null
+
+    fun setBatteryPercent(percent: Int?) {
+        headsetBatteryPercent = percent?.coerceIn(0, 100)
+    }
+
+    fun lowBatteryScaleFactor(): Float {
+        if (!config.hapticProtectionEnabled) return 1f
+        val bat = headsetBatteryPercent ?: return 1f
+        if (bat > 25) return 1f
+        val frac = ((bat.coerceIn(5, 25) - 5) / 20f).coerceIn(0f, 1f)
+        return 0.55f + frac * 0.45f
+    }
 
     fun updateConfig(newConfig: BassEngineConfig) {
         config = newConfig.copy(
@@ -719,6 +734,7 @@ class FrequencyBoostEngine(
         stabilizerPeakEma = 75f
         aftershockLevel = 0f
         aftershockTsMs = -1L
+        subHoldEma = 0f
         thresholdController.reset()
         fullAutoAdapter.reset()
     }
@@ -1036,6 +1052,24 @@ class FrequencyBoostEngine(
                 if (aftershockLevel < 2f) aftershockLevel = 0f
             }
             rawTarget = maxOf(rawTarget, aftershockLevel)
+        }
+
+        // 5. Haptic Safety Limiter (20-45 Hz sustained clipping protection) & Low-Battery Scaling
+        if (currentConfig.hapticProtectionEnabled) {
+            var sub20To45Peak = BassEngineConfig.MIN_DB
+            val subEnd = minOf(4, bandDbs.size) // 20, 28, 36, 45 Hz
+            for (b in 0 until subEnd) {
+                if (bandDbs[b] > sub20To45Peak) sub20To45Peak = bandDbs[b]
+            }
+            val subNorm = ((sub20To45Peak - (-40f)) / 40f).coerceIn(0f, 1f)
+            subHoldEma = subHoldEma * 0.90f + subNorm * 0.10f
+            if (rawTarget > 72f && subHoldEma > 0.65f) {
+                rawTarget = (72f + (rawTarget - 72f) * 0.42f).coerceAtMost(86f)
+            }
+            val batScale = lowBatteryScaleFactor()
+            if (batScale < 0.999f) {
+                rawTarget = (rawTarget * batScale).coerceIn(0f, 100f)
+            }
         }
 
         val smoothed = applyEnvelope(rawTarget, timestampMs, effectiveAttackMs, finalReleaseMs)

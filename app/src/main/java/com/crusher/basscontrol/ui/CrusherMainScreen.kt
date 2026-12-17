@@ -1,5 +1,8 @@
 package com.crusher.basscontrol.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
@@ -96,11 +99,13 @@ import com.crusher.basscontrol.bluetooth.HeadsetButtonAction
 import com.crusher.basscontrol.bluetooth.HeadsetSettingsState
 import com.crusher.basscontrol.data.AppLanguage
 import com.crusher.basscontrol.data.AutoBassProfile
+import com.crusher.basscontrol.data.BASS_OFF_PRESET_ID
 import com.crusher.basscontrol.data.BassControlMode
 import com.crusher.basscontrol.data.BassEngineConfig
 import com.crusher.basscontrol.data.BassPreset
 import com.crusher.basscontrol.data.CrusherWheelAction
 import com.crusher.basscontrol.data.CustomEqPreset
+import com.crusher.basscontrol.data.MediaContextCategory
 import com.crusher.basscontrol.data.ThresholdMode
 import com.crusher.basscontrol.service.CrusherNotificationListener
 import com.crusher.basscontrol.ui.components.CrusherPermissions
@@ -129,6 +134,7 @@ fun CrusherMainScreen(
     val hapticLabStatus by viewModel.hapticLabStatus.collectAsStateWithLifecycle()
     val hapticTimerRemainingSec by viewModel.hapticTimerRemainingSec.collectAsStateWithLifecycle()
     val hapticSweepFreqHz by viewModel.hapticSweepFreqHz.collectAsStateWithLifecycle()
+    val activeMediaCategory by viewModel.activeMediaCategory.collectAsStateWithLifecycle()
     val strings = remember(state.config.language) { AppStrings.forLanguage(state.config.language) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -139,6 +145,37 @@ fun CrusherMainScreen(
     var currentPage by remember { mutableStateOf(MobilePage.HOME) }
     var showSavePresetDialog by remember { mutableStateOf(false) }
     var showSaveEqPresetDialog by remember { mutableStateOf(false) }
+    var showProfileWizard by remember { mutableStateOf(false) }
+    var showPluginBuilder by remember { mutableStateOf(false) }
+    val plugins by viewModel.plugins.collectAsStateWithLifecycle()
+    var showExportPresetDialog by remember { mutableStateOf(false) }
+    var showImportPresetDialog by remember { mutableStateOf(false) }
+    var pendingExportJson by remember { mutableStateOf<String?>(null) }
+    var importPresetRawInput by remember { mutableStateOf("") }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val content = pendingExportJson
+        if (uri != null && content != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+        pendingExportJson = null
+    }
+
+    val importJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()?.let { text ->
+                importPresetRawInput = text
+            }
+        }
+    }
 
     BackHandler(enabled = currentPage != MobilePage.HOME) {
         currentPage = MobilePage.HOME
@@ -498,6 +535,49 @@ fun CrusherMainScreen(
                     onUpdateSmartParams = viewModel::onUpdateSmartHapticsParams,
                     onResetSmartDefaults = viewModel::onResetSmartHapticsDefaults
                 )
+                // Sound Check / Personal Bass Profile Wizard + Preset Import / Export Bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { showProfileWizard = true },
+                        modifier = Modifier.weight(2f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CrusherColors.AccentOrange,
+                            contentColor = Color(0xFF0A0B0D)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = strings.wizardTriggerBtn,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showExportPresetDialog = true },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Text(strings.btnExport, fontSize = 11.5.sp, color = CrusherColors.TextPrimary, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            importPresetRawInput = ""
+                            showImportPresetDialog = true
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        Text(strings.btnImport, fontSize = 11.5.sp, color = CrusherColors.TextPrimary, maxLines = 1)
+                    }
+                }
                 PresetsCard(
                     presets = state.presets,
                     activePresetId = state.activePresetId,
@@ -601,6 +681,63 @@ fun CrusherMainScreen(
                         }
                     }
                 )
+                SafetyAndAutoContextCard(
+                    hapticProtectionEnabled = state.config.hapticProtectionEnabled,
+                    batteryPercent = state.headsetSettings.batteryPercent,
+                    autoContextEnabled = state.config.autoContextEnabled,
+                    activeMediaCategory = activeMediaCategory,
+                    contextPresetMap = state.config.contextPresetMap,
+                    presets = state.presets,
+                    strings = strings,
+                    onToggleHapticProtection = viewModel::onToggleHapticProtection,
+                    onToggleAutoContext = viewModel::onToggleAutoContext,
+                    onSetContextPresetMapping = viewModel::onSetContextPresetMapping
+                )
+                // Visual Block-Based Plugin Builder Entry Card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CrusherColors.Surface)
+                        .border(1.dp, CrusherColors.Border, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.pluginBuilderTitle,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = CrusherColors.TextPrimary
+                        )
+                        Text(
+                            text = "${plugins.count { it.enabled }}/${plugins.size}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CrusherColors.AccentOrange
+                        )
+                    }
+                    Text(
+                        text = strings.pluginBuilderDesc,
+                        fontSize = 11.5.sp,
+                        color = CrusherColors.TextSecondary
+                    )
+                    Button(
+                        onClick = { showPluginBuilder = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CrusherColors.AccentOrange,
+                            contentColor = Color(0xFF0A0B0D)
+                        )
+                    ) {
+                        Text(strings.pluginOpenBuilder, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
 
             MobilePage.SETTINGS -> {
@@ -636,6 +773,150 @@ fun CrusherMainScreen(
             onConfirm = { name ->
                 viewModel.onSaveCustomEqPreset(name)
                 showSaveEqPresetDialog = false
+            }
+        )
+    }
+
+    if (showPluginBuilder) {
+        VisualPluginBuilderDialog(
+            plugins = plugins,
+            presets = state.presets,
+            strings = strings,
+            onSavePlugins = viewModel::onSavePlugins,
+            onExportShareCode = viewModel::onExportPluginShareCode,
+            onExportJson = viewModel::onExportPluginJson,
+            onParseImported = viewModel::onParseImportedPlugin,
+            onTestRun = viewModel::onTestRunPlugin,
+            onDismiss = { showPluginBuilder = false }
+        )
+    }
+
+    if (showProfileWizard) {
+        PersonalBassProfileWizardDialog(
+            baseConfig = state.config,
+            liveSpectrum = state.latestFrame.displaySpectrum,
+            liveLevel = state.lastSentLevel,
+            strings = strings,
+            onPreviewConfig = viewModel::onPreviewWizardConfig,
+            onStartDemoLoop = viewModel::onStartDemoLoop,
+            onStopDemoLoop = viewModel::onStopDemoLoop,
+            onSaveAndApply = { name, cfg ->
+                viewModel.onSaveWizardPreset(name, cfg)
+                showProfileWizard = false
+            },
+            onDismiss = { showProfileWizard = false }
+        )
+    }
+
+    if (showExportPresetDialog) {
+        val activePreset = state.presets.firstOrNull { it.id == state.activePresetId }
+            ?: BassPreset(id = "active", name = "Current Profile", config = state.config, isBuiltIn = false)
+        val shareCode = remember(activePreset) { viewModel.exportPresetShareCode(activePreset) }
+        val jsonText = remember(activePreset) { viewModel.exportPresetJson(activePreset) }
+        AlertDialog(
+            onDismissRequest = { showExportPresetDialog = false },
+            title = { Text("${strings.btnExport}: ${activePreset.name}", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Share Code (Base64):", fontSize = 12.sp, color = CrusherColors.TextSecondary)
+                    OutlinedTextField(
+                        value = shareCode,
+                        onValueChange = {},
+                        readOnly = true,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Crusher Preset", shareCode))
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Copy Code", fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                pendingExportJson = jsonText
+                                exportJsonLauncher.launch("${activePreset.name.replace(' ', '_')}.json")
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Save .json", fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExportPresetDialog = false }) {
+                    Text("OK")
+                }
+            }
+        )
+    }
+
+    if (showImportPresetDialog) {
+        val parseResult = remember(importPresetRawInput) {
+            if (importPresetRawInput.isBlank()) null else viewModel.parseImportedPreset(importPresetRawInput)
+        }
+        val parsedPreset = parseResult?.getOrNull()
+        val parseError = parseResult?.exceptionOrNull()?.message
+
+        AlertDialog(
+            onDismissRequest = { showImportPresetDialog = false },
+            title = { Text("${strings.btnImport} Preset", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = importPresetRawInput,
+                        onValueChange = { importPresetRawInput = it },
+                        label = { Text("CRUSHER1:... or JSON") },
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = { importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Load .json File", fontSize = 12.sp)
+                    }
+                    if (parsedPreset != null) {
+                        val c = parsedPreset.config
+                        Text(
+                            text = "✓ ${parsedPreset.name} • THR ${c.thresholdDb.roundToInt()} dB • ATK ${c.attackMs.roundToInt()} ms • REL ${c.releaseMs.roundToInt()} ms",
+                            fontSize = 11.5.sp,
+                            color = CrusherColors.ConnectedGreen
+                        )
+                    } else if (parseError != null) {
+                        Text(
+                            text = parseError,
+                            fontSize = 11.5.sp,
+                            color = Color(0xFFFF5252)
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportPresetDialog = false }) {
+                    Text(strings.btnCancel)
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = parsedPreset != null,
+                    onClick = {
+                        if (parsedPreset != null) {
+                            viewModel.onSaveImportedPreset(parsedPreset)
+                            showImportPresetDialog = false
+                        }
+                    }
+                ) {
+                    Text(strings.btnSave)
+                }
             }
         )
     }
@@ -1668,6 +1949,159 @@ private fun HeadsetIllustration(
                     radius = 1.8.dp.toPx(),
                     center = Offset(cupX + cupW * 0.68f, cupY + cupH * 0.78f)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SafetyAndAutoContextCard(
+    hapticProtectionEnabled: Boolean,
+    batteryPercent: Int?,
+    autoContextEnabled: Boolean,
+    activeMediaCategory: MediaContextCategory?,
+    contextPresetMap: Map<String, String>,
+    presets: List<BassPreset>,
+    strings: AppStrings,
+    onToggleHapticProtection: (Boolean) -> Unit,
+    onToggleAutoContext: (Boolean) -> Unit,
+    onSetContextPresetMapping: (MediaContextCategory, String?) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(CrusherColors.Surface)
+            .border(1.dp, CrusherColors.Border, RoundedCornerShape(18.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Haptic Safety Limiter & Battery Saver
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CrusherColors.SurfaceElevated)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = strings.hapticProtectionTitle,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CrusherColors.TextPrimary
+                )
+                val batHint = if (hapticProtectionEnabled && batteryPercent != null && batteryPercent <= 25) {
+                    " • Akku $batteryPercent% (Skaliert)"
+                } else {
+                    ""
+                }
+                Text(
+                    text = strings.hapticProtectionDesc + batHint,
+                    fontSize = 11.sp,
+                    color = CrusherColors.TextSecondary,
+                    lineHeight = 14.sp
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = hapticProtectionEnabled,
+                onCheckedChange = onToggleHapticProtection,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = CrusherColors.ConnectedGreen
+                )
+            )
+        }
+
+        // 2. Auto-Profile Switching (Media / App Context)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CrusherColors.SurfaceElevated)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = strings.autoContextTitle,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CrusherColors.TextPrimary
+                )
+                val activeLabel = activeMediaCategory?.let { "Aktiv: ${it.displayName}" } ?: strings.autoContextDesc
+                Text(
+                    text = activeLabel,
+                    fontSize = 11.sp,
+                    color = if (activeMediaCategory != null) CrusherColors.AccentBlue else CrusherColors.TextSecondary,
+                    lineHeight = 14.sp
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = autoContextEnabled,
+                onCheckedChange = onToggleAutoContext,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = CrusherColors.AccentBlue
+                )
+            )
+        }
+
+        if (autoContextEnabled) {
+            MediaContextCategory.entries.forEach { cat ->
+                var expanded by remember(cat) { mutableStateOf(false) }
+                val mappedId = contextPresetMap[cat.name]
+                val mappedName = when (mappedId) {
+                    null -> "— Unverändert —"
+                    BASS_OFF_PRESET_ID -> "Bass Off"
+                    else -> presets.firstOrNull { it.id == mappedId }?.name ?: "— Unverändert —"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(cat.displayName, fontSize = 12.sp, color = CrusherColors.TextSecondary)
+                    Box {
+                        OutlinedButton(
+                            onClick = { expanded = true },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(mappedName, fontSize = 11.5.sp, color = CrusherColors.TextPrimary, maxLines = 1)
+                        }
+                        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                            DropdownMenuItem(
+                                text = { Text("— Unverändert —", fontSize = 12.sp) },
+                                onClick = {
+                                    onSetContextPresetMapping(cat, null)
+                                    expanded = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Bass Off", fontSize = 12.sp, color = CrusherColors.ThresholdAmber) },
+                                onClick = {
+                                    onSetContextPresetMapping(cat, BASS_OFF_PRESET_ID)
+                                    expanded = false
+                                }
+                            )
+                            presets.forEach { p ->
+                                DropdownMenuItem(
+                                    text = { Text(p.name, fontSize = 12.sp) },
+                                    onClick = {
+                                        onSetContextPresetMapping(cat, p.id)
+                                        expanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

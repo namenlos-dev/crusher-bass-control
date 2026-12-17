@@ -32,7 +32,14 @@ from bluetooth_manager import (
 )
 from boost_engine import FrequencyBoostEngine
 from i18n import get_strings
-from models import AppLanguage, AutoBassProfile, BassControlMode, BassEngineConfig
+from models import (
+    DEFAULT_CONTROL_FREQUENCIES_HZ,
+    AppLanguage,
+    AutoBassProfile,
+    BassControlMode,
+    BassEngineConfig,
+    FrequencyControlPoint,
+)
 from spatial_audio import DesktopSpatialAudioController
 from voice_control import VoiceCommandParser
 
@@ -252,6 +259,179 @@ class TestDesktopCrusherApp(unittest.TestCase):
             st_off = ctrl.set_enabled(False)
             self.assertFalse(st_off.enabled)
             ctrl.cleanup()
+
+    def test_preset_import_export_and_validation(self):
+        from models import (
+            BassPreset,
+            export_preset_json,
+            export_preset_share_code,
+            import_preset_from_string,
+        )
+        from profile_wizard import build_wizard_config
+
+        w_cfg = build_wizard_config(BassEngineConfig(), "KICK", "CLARITY", 70)
+        preset = BassPreset(id="p1", name="Personal Kick", config=w_cfg, is_built_in=False)
+
+        code = export_preset_share_code(preset)
+        self.assertTrue(code.startswith("CRUSHER1:"))
+        parsed_code, err1 = import_preset_from_string(code)
+        self.assertIsNone(err1)
+        self.assertIsNotNone(parsed_code)
+        self.assertEqual(parsed_code.name, "Personal Kick")
+        self.assertEqual(len(parsed_code.config.control_points), 10)
+        self.assertAlmostEqual(parsed_code.config.attack_ms, w_cfg.attack_ms, places=1)
+
+        js = export_preset_json(preset)
+        parsed_json, err2 = import_preset_from_string(js)
+        self.assertIsNone(err2)
+        self.assertIsNotNone(parsed_json)
+        self.assertEqual(parsed_json.name, "Personal Kick")
+
+        # Reject invalid payloads cleanly
+        bad1, e1 = import_preset_from_string("")
+        self.assertIsNone(bad1)
+        self.assertIsNotNone(e1)
+        bad2, e2 = import_preset_from_string("CRUSHER1:@@@invalid@@@")
+        self.assertIsNone(bad2)
+        self.assertIsNotNone(e2)
+        bad3, e3 = import_preset_from_string('{"schemaVersion":99,"type":"wrong","name":"","controlPoints":[]}')
+        self.assertIsNone(bad3)
+        self.assertIsNotNone(e3)
+
+    def test_haptic_safety_limiter_battery_scaling_and_media_context(self):
+        from system_media import SystemMediaController
+
+        sr = 48_000
+        t = np.arange(2048, dtype=np.float32) / sr
+        extreme_sub = (0.95 * np.sin(2.0 * math.pi * 35.0 * t)).astype(np.float32)
+        cfg = BassEngineConfig(
+            control_points=[FrequencyControlPoint(hz, 100.0) for hz in DEFAULT_CONTROL_FREQUENCIES_HZ],
+            control_mode=BassControlMode.MANUAL,
+            threshold_db=-40.0,
+            haptic_protection_enabled=True,
+        )
+        eng = FrequencyBoostEngine(cfg)
+        frame = None
+        for i in range(35):
+            frame = eng.process_pcm(extreme_sub, sr, 1000.0 + i * 40.0)
+        self.assertLessEqual(frame.target_level, 86)
+
+        eng.set_battery_percent(10)
+        self.assertLess(eng.low_battery_scale_factor(), 0.70)
+        for i in range(15):
+            frame = eng.process_pcm(extreme_sub, sr, 2500.0 + i * 40.0)
+        self.assertLessEqual(frame.target_level, 65)
+
+        self.assertEqual(SystemMediaController.classify_app_name("Spotify.exe"), "MUSIC")
+        self.assertEqual(SystemMediaController.classify_app_name("vlc.exe"), "VIDEO")
+        self.assertEqual(SystemMediaController.classify_app_name("Discord.exe"), "VOICE")
+
+    def test_plugin_ast_codec_validation_and_safe_runtime(self):
+        from models import (
+            PluginBlock,
+            PluginRule,
+            PluginTrigger,
+            export_plugin_json,
+            export_plugin_share_code,
+            import_plugin_from_string,
+        )
+        from plugin_engine import PluginActionHost, PluginRuntimeEngine, PluginRuntimeState
+
+        rule = PluginRule(
+            id="plugin_party",
+            name="Party Boost",
+            enabled=True,
+            trigger=PluginTrigger(kind="VOICE_PHRASE", phrase="party mode"),
+            blocks=[
+                PluginBlock(
+                    id="c1",
+                    type="CYCLE_PRESETS",
+                    preset_names=["Club Punch", "Kinomodus"],
+                ),
+                PluginBlock(
+                    id="if1",
+                    type="IF_ELSE",
+                    condition_kind="BATTERY_BELOW",
+                    condition_int=25,
+                    then_blocks=[
+                        PluginBlock(id="t1", type="AUDIO_FEEDBACK", feedback_kind="TTS", message="Low battery")
+                    ],
+                    else_blocks=[
+                        PluginBlock(id="e1", type="ADJUST_PARAMETER", param_target="THRESHOLD_DB", delta=-3.0)
+                    ],
+                ),
+            ],
+        )
+
+        # Round-trip Share Code & JSON
+        code = export_plugin_share_code(rule)
+        self.assertTrue(code.startswith("CRUSHER_PLUGIN1:"))
+        from_code = import_plugin_from_string(code)
+        self.assertEqual(from_code.name, "Party Boost")
+        self.assertEqual(len(from_code.blocks), 2)
+
+        raw_json = export_plugin_json(rule)
+        from_json = import_plugin_from_string(raw_json)
+        self.assertEqual(from_json.trigger.phrase, "party mode")
+
+        # Strict validation rejects malformed share codes, bad schema versions, invalid block types
+        for bad in (
+            "CRUSHER_PLUGIN1:!!!invalid!!!",
+            '{"schemaVersion":99,"type":"crusher_plugin","trigger":{},"blocks":[]}',
+            '{"schemaVersion":1,"type":"crusher_plugin","name":"Bad","trigger":{"kind":"VOICE_PHRASE","phrase":""},"blocks":[]}',
+            '{"schemaVersion":1,"type":"crusher_plugin","name":"Bad","trigger":{"kind":"ON_CONNECT"},"blocks":[{"type":"HACK_NODE"}]}',
+        ):
+            with self.assertRaises(Exception):
+                import_plugin_from_string(bad)
+
+        # Safe runtime execution (cycle, IF/ELSE, step limit, battery drop)
+        events = []
+
+        class _MockHost(PluginActionHost):
+            def get_state(self):
+                return PluginRuntimeState(active_preset_name="Linear", is_bass_active=True, battery_percent=80, media_category="MUSIC")
+
+            def apply_preset_by_name(self, preset_name):
+                events.append(f"preset:{preset_name}")
+
+            def adjust_parameter(self, param_target, delta):
+                events.append(f"adj:{param_target}:{int(delta)}")
+
+            def play_audio_feedback(self, feedback_kind, message):
+                events.append(f"fb:{feedback_kind}")
+
+        rt = PluginRuntimeEngine(_MockHost(), max_steps_per_run=5, sleep_fn=lambda _s: None)
+        self.assertEqual(len(rt.match_voice_rules([rule], "enable party mode please")), 1)
+        res1 = rt.execute_rule(rule)
+        self.assertFalse(res1.stopped_by_step_limit)
+        self.assertEqual(events, ["preset:Club Punch", "adj:THRESHOLD_DB:-3"])
+
+        events.clear()
+        rt.execute_rule(rule)
+        self.assertEqual(events, ["preset:Kinomodus", "adj:THRESHOLD_DB:-3"])
+
+        # Step cap enforcement
+        long_rule = PluginRule(
+            id="rule_cap",
+            name="Long",
+            enabled=True,
+            trigger=PluginTrigger(kind="ON_CONNECT"),
+            blocks=[PluginBlock(id=f"b{i}", type="ADJUST_PARAMETER", param_target="BAND_0", delta=1.0) for i in range(12)],
+        )
+        res_cap = rt.execute_rule(long_rule)
+        self.assertTrue(res_cap.stopped_by_step_limit)
+        self.assertEqual(res_cap.executed_steps, 5)
+
+        # Battery drop trigger hysteresis
+        bat_rule = PluginRule(
+            id="rule_bat",
+            name="LowBat",
+            enabled=True,
+            trigger=PluginTrigger(kind="BATTERY_BELOW", threshold_percent=20),
+            blocks=[],
+        )
+        self.assertEqual(len(rt.match_battery_drop_rules([bat_rule], 22, 18)), 1)
+        self.assertEqual(len(rt.match_battery_drop_rules([bat_rule], 18, 15)), 0)
 
 
 if __name__ == "__main__":

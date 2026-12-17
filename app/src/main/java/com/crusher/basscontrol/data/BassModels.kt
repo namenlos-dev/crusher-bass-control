@@ -91,6 +91,9 @@ data class BassEngineConfig(
     val notificationTtsEnabled: Boolean = false,
     val notificationTtsLanguage: String = "system",
     val notificationAllowedPackages: List<String> = emptyList(),
+    val hapticProtectionEnabled: Boolean = false,
+    val autoContextEnabled: Boolean = false,
+    val contextPresetMap: Map<String, String> = emptyMap(), // MediaContextCategory.name -> presetId or BASS_OFF_PRESET_ID
     val thresholdDb: Float = -32f,               // Master offset / average: -55 dB .. 0 dB
     val autoThresholdSensitivity: Float = 0.45f, // 0f (more bass triggers) .. 1f (only hardest peaks)
     val attackMs: Float = 25f,                   // 5 ms .. 300 ms
@@ -115,6 +118,31 @@ data class BassEngineConfig(
         const val SPECTRUM_MAX_HZ = 200f
     }
 }
+
+@Serializable
+enum class MediaContextCategory(val displayName: String) {
+    MUSIC("Music"),
+    VIDEO("Video / Cinema"),
+    VOICE("Voice / Calls")
+}
+
+const val BASS_OFF_PRESET_ID = "__BASS_OFF__"
+
+@Serializable
+data class ShareablePresetPayload(
+    val schemaVersion: Int = 1,
+    val type: String = "crusher_preset",
+    val name: String,
+    val controlPoints: List<FrequencyControlPoint>,
+    val thresholdPoints: List<FrequencyControlPoint> = emptyList(),
+    val thresholdDb: Float = -32f,
+    val attackMs: Float = 25f,
+    val releaseMs: Float = 180f,
+    val controlMode: String = BassControlMode.AUTO_THRESHOLD.name,
+    val thresholdMode: String = ThresholdMode.AUTO.name,
+    val autoProfile: String = AutoBassProfile.AUTO.name,
+    val autoThresholdSensitivity: Float = 0.45f
+)
 
 @Serializable
 data class BassPreset(
@@ -203,3 +231,87 @@ object DefaultCustomEqPresets {
         CustomEqPreset("eq_treble", "Treble Air", listOf(0f, 0f, 1f, 4f, 7f), true)
     )
 }
+
+// ---------------------------------------------------------------------------
+// Cross-Platform Visual Block-Based Plugin Builder (Shared JSON AST v1)
+// ---------------------------------------------------------------------------
+
+@Serializable
+enum class PluginTriggerKind {
+    VOICE_PHRASE,
+    BUTTON_SINGLE,
+    BUTTON_DOUBLE,
+    BUTTON_TRIPLE,
+    BUTTON_LONG,
+    WHEEL_UP,
+    WHEEL_DOWN,
+    ON_CONNECT,
+    BATTERY_BELOW
+}
+
+@Serializable
+enum class PluginConditionKind {
+    ACTIVE_PRESET_IS,
+    BASS_IS_ON,
+    BATTERY_BELOW,
+    MEDIA_CATEGORY_IS
+}
+
+@Serializable
+enum class PluginBlockType {
+    // Logic & Control
+    IF_ELSE,
+    WAIT_DELAY,
+    CYCLE_PRESETS,
+    // Bass DSP Actions
+    APPLY_PRESET,
+    TOGGLE_BASS,
+    ADJUST_PARAMETER,
+    // Media & System Actions
+    MEDIA_CONTROL,
+    LAUNCH_TARGET,
+    SHOW_NOTIFICATION,
+    AUDIO_FEEDBACK
+}
+
+@Serializable
+data class PluginTrigger(
+    val kind: PluginTriggerKind = PluginTriggerKind.VOICE_PHRASE,
+    val phrase: String = "",
+    val thresholdPercent: Int = 20
+)
+
+@Serializable
+data class PluginBlock(
+    val id: String = "",
+    val type: PluginBlockType = PluginBlockType.TOGGLE_BASS,
+    // Logic fields
+    val conditionKind: PluginConditionKind = PluginConditionKind.BASS_IS_ON,
+    val conditionValue: String = "",
+    val conditionInt: Int = 20,
+    val thenBlocks: List<PluginBlock> = emptyList(),
+    val elseBlocks: List<PluginBlock> = emptyList(),
+    val delayMs: Int = 500,
+    val presetNames: List<String> = emptyList(),
+    // Action fields
+    val presetName: String = "",
+    val bassAction: String = "TOGGLE", // TOGGLE | ON | OFF
+    val paramTarget: String = "THRESHOLD_DB", // THRESHOLD_DB | ATTACK_MS | RELEASE_MS | BAND_0..BAND_9
+    val delta: Float = 0f,
+    val mediaAction: String = "PLAY_PAUSE", // PLAY_PAUSE | NEXT | PREVIOUS | VOLUME_UP | VOLUME_DOWN
+    val targetUri: String = "",
+    val title: String = "",
+    val message: String = "",
+    val feedbackKind: String = "CHIME" // CHIME | TTS
+)
+
+@Serializable
+data class PluginRule(
+    val schemaVersion: Int = 1,
+    val type: String = "crusher_plugin",
+    val id: String = "plugin_default",
+    val name: String = "New Automation",
+    val enabled: Boolean = true,
+    val trigger: PluginTrigger = PluginTrigger(),
+    val blocks: List<PluginBlock> = emptyList()
+)

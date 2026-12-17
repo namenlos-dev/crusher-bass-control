@@ -32,6 +32,7 @@ class PresetRepository(private val context: Context) {
         val CUSTOM_EQ_GAINS = stringPreferencesKey("custom_eq_gains_json")
         val ACTIVE_CUSTOM_EQ_PRESET_ID = stringPreferencesKey("active_custom_eq_preset_id")
         val VOICE_CONTROL_ENABLED = booleanPreferencesKey("voice_control_enabled")
+        val PLUGINS_JSON = stringPreferencesKey("plugins_ast_json")
     }
 
     val allPresets: Flow<List<BassPreset>> = context.crusherDataStore.data.map { prefs ->
@@ -142,6 +143,36 @@ class PresetRepository(private val context: Context) {
             }
         }
     }
+
+    fun exportPresetShareCode(preset: BassPreset): String = PresetShareCodec.exportShareCode(preset)
+
+    fun exportPresetJson(preset: BassPreset): String = PresetShareCodec.exportJson(preset)
+
+    fun parseImportedPreset(rawInput: String): Result<BassPreset> = PresetShareCodec.importFromString(rawInput)
+
+    val plugins: Flow<List<PluginRule>> = context.crusherDataStore.data.map { prefs ->
+        val raw = prefs[Keys.PLUGINS_JSON]
+        if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { json.decodeFromString<List<PluginRule>>(raw) }
+                .getOrDefault(emptyList())
+                .mapNotNull { PluginCodec.validateRule(it).getOrNull() }
+        }
+    }
+
+    suspend fun savePlugins(rules: List<PluginRule>) {
+        val validated = rules.mapNotNull { PluginCodec.validateRule(it).getOrNull() }
+        context.crusherDataStore.edit { prefs ->
+            prefs[Keys.PLUGINS_JSON] = json.encodeToString(validated)
+        }
+    }
+
+    fun exportPluginShareCode(rule: PluginRule): String = PluginCodec.exportShareCode(rule)
+
+    fun exportPluginJson(rule: PluginRule): String = PluginCodec.exportJson(rule)
+
+    fun parseImportedPlugin(rawInput: String): Result<PluginRule> = PluginCodec.importFromString(rawInput)
 
     val allCustomEqPresets: Flow<List<CustomEqPreset>> = context.crusherDataStore.data.map { prefs ->
         val raw = prefs[Keys.CUSTOM_EQ_PRESETS]

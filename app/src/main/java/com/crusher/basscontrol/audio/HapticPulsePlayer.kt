@@ -44,6 +44,104 @@ class HapticPulsePlayer(
 
     private var metronomeJob: Job? = null
     private var timerJob: Job? = null
+    private var demoLoopTrack: AudioTrack? = null
+    @Volatile
+    private var activeDemoLoop: String? = null
+
+    val isDemoLoopRunning: Boolean
+        get() = activeDemoLoop != null
+
+    fun startDemoLoop(loopKind: String) {
+        stopDemoLoop()
+        val pcm = synthesizeDemoLoop(loopKind)
+        val byteLen = pcm.size * 2
+        val frames = pcm.size / 2
+        val minBuf = AudioTrack.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(byteLen)
+        try {
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minBuf)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            track.write(pcm, 0, pcm.size)
+            track.setLoopPoints(0, frames, -1)
+            track.play()
+            demoLoopTrack = track
+            activeDemoLoop = loopKind
+        } catch (e: Exception) {
+            Log.w(TAG, "Demo loop start failed: ${e.message}")
+            stopDemoLoop()
+        }
+    }
+
+    fun stopDemoLoop() {
+        activeDemoLoop = null
+        try {
+            demoLoopTrack?.stop()
+            demoLoopTrack?.release()
+        } catch (_: Exception) {
+        }
+        demoLoopTrack = null
+    }
+
+    /**
+     * Synthesizes a seamless 2.0 s stereo PCM demo bass loop:
+     * - "sub_drop": Sub-Bass Drop (20-45 Hz)
+     * - "punchy_kick": Punchy Kick (55-90 Hz)
+     * - "warm_mid": Warm Mid-Bass (105-165 Hz)
+     */
+    private fun synthesizeDemoLoop(kind: String): ShortArray {
+        val durationSec = 2.0
+        val frames = (SAMPLE_RATE * durationSec).toInt()
+        val out = ShortArray(frames * 2)
+        val beatSec = 0.5 // 120 BPM (4 beats per 2.0 s loop -> seamless!)
+
+        for (i in 0 until frames) {
+            val t = i.toDouble() / SAMPLE_RATE
+            val beatT = t % beatSec
+            val sample = when (kind) {
+                "punchy_kick" -> {
+                    // Tight 55-90 Hz pitch-drop kick every 0.5 s
+                    val env = kotlin.math.exp(-beatT * 10.5)
+                    val f = 56.0 + 34.0 * kotlin.math.exp(-beatT * 28.0)
+                    (sin(2.0 * PI * f * beatT) * env * 0.45).toFloat()
+                }
+                "warm_mid" -> {
+                    // Warm 115-150 Hz pulsing bassline + soft vocal-range harmonic
+                    val env = 0.35 + 0.65 * kotlin.math.exp(-beatT * 5.0)
+                    val base = sin(2.0 * PI * 120.0 * t) * 0.65 + sin(2.0 * PI * 150.0 * t) * 0.35
+                    (base * env * 0.36).toFloat()
+                }
+                else -> {
+                    // "sub_drop": Deep 34 Hz + 42 Hz sub-bass drop
+                    val halfT = t % 1.0
+                    val env = if (halfT < 0.04) halfT / 0.04 else kotlin.math.exp(-(halfT - 0.04) * 2.4)
+                    val sub = sin(2.0 * PI * 34.0 * t) * 0.70 + sin(2.0 * PI * 42.0 * t) * 0.30
+                    (sub * env * 0.48).toFloat()
+                }
+            }
+            val s = (sample * 32767f).roundToInt().coerceIn(-32767, 32767).toShort()
+            out[i * 2] = s
+            out[i * 2 + 1] = s
+        }
+        return out
+    }
 
     val isOverrideActive: Boolean
         get() = SystemClock.elapsedRealtime() < overrideUntilElapsedMs

@@ -3,6 +3,8 @@ package com.crusher.basscontrol.service
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -13,6 +15,7 @@ import android.speech.tts.TextToSpeech
 import android.util.Log
 import com.crusher.basscontrol.CrusherApplication
 import com.crusher.basscontrol.bluetooth.BluetoothConnectionState
+import com.crusher.basscontrol.data.MediaContextCategory
 import java.util.Locale
 
 /**
@@ -36,6 +39,40 @@ class CrusherNotificationListener : NotificationListenerService() {
             ) ?: return false
             val target = ComponentName(context, CrusherNotificationListener::class.java).flattenToString()
             return flat.split(":").any { it.equals(target, ignoreCase = true) || it.contains(context.packageName) }
+        }
+
+        fun classifyPackageToMediaCategory(packageName: String): MediaContextCategory? {
+            val p = packageName.lowercase()
+            return when {
+                listOf("discord", "whatsapp", "teams", "zoom", "skype", "telegram", "signal", "dialer", "telecom", "meet", "facetime")
+                    .any { p.contains(it) } -> MediaContextCategory.VOICE
+                listOf("youtube", "netflix", "amazon.avod", "primevideo", "disney", "twitch", "vlc", "plex", "hulu", "crunchyroll", "mxtech", "tiktok", "instagram")
+                    .any { p.contains(it) } -> MediaContextCategory.VIDEO
+                listOf("spotify", "music", "tidal", "deezer", "soundcloud", "pandora", "audible", "podcast", "poweramp", "foobar", "bandcamp")
+                    .any { p.contains(it) } -> MediaContextCategory.MUSIC
+                else -> null
+            }
+        }
+
+        fun detectActiveMediaCategory(context: Context): MediaContextCategory? {
+            if (!isPermissionGranted(context)) return null
+            return try {
+                val msm = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+                    ?: return null
+                val cn = ComponentName(context, CrusherNotificationListener::class.java)
+                val controllers = msm.getActiveSessions(cn)
+                for (ctrl in controllers) {
+                    val state = ctrl.playbackState?.state
+                    if (state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING) {
+                        val pkg = ctrl.packageName ?: continue
+                        val cat = classifyPackageToMediaCategory(pkg)
+                        if (cat != null) return cat
+                    }
+                }
+                null
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 

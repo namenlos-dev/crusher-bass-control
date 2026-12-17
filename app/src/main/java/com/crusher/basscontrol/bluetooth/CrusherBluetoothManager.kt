@@ -114,6 +114,10 @@ class CrusherBluetoothManager(
     /** Emits +1 when the physical Crusher Bass Wheel is scrolled UP, -1 when scrolled DOWN. */
     val wheelEvents: SharedFlow<Int> = _wheelEvents.asSharedFlow()
 
+    private val _buttonEvents = MutableSharedFlow<com.crusher.basscontrol.data.PluginTriggerKind>(extraBufferCapacity = 16)
+    /** Emits hardware headset button events (single/double/triple/long press) for plugin triggers. */
+    val buttonEvents: SharedFlow<com.crusher.basscontrol.data.PluginTriggerKind> = _buttonEvents.asSharedFlow()
+
     private val _connectionState = MutableStateFlow<BluetoothConnectionState>(
         BluetoothConnectionState.Disconnected
     )
@@ -510,6 +514,26 @@ class CrusherBluetoothManager(
     private fun handlePotentialWheelLine(line: String) {
         val now = System.currentTimeMillis()
         val lower = line.lowercase()
+
+        // Emit hardware button events (.UI:used,headset,<btn>,<act>) for Visual Block Plugin triggers
+        CrusherProtocol.parseButtonMappingLine(line)?.let { (btn, _) ->
+            val kind = when {
+                btn.contains("3x", ignoreCase = true) || btn.contains("triple", ignoreCase = true) ->
+                    com.crusher.basscontrol.data.PluginTriggerKind.BUTTON_TRIPLE
+                btn.contains("2x", ignoreCase = true) || btn.contains("double", ignoreCase = true) ->
+                    com.crusher.basscontrol.data.PluginTriggerKind.BUTTON_DOUBLE
+                btn.contains("hold", ignoreCase = true) || btn.contains("long", ignoreCase = true) ->
+                    com.crusher.basscontrol.data.PluginTriggerKind.BUTTON_LONG
+                btn.contains("1x", ignoreCase = true) || btn.contains("single", ignoreCase = true) || btn.contains("press", ignoreCase = true) ->
+                    com.crusher.basscontrol.data.PluginTriggerKind.BUTTON_SINGLE
+                else -> null
+            }
+            if (kind != null) {
+                Log.d(TAG, "Headset button event: $btn -> $kind")
+                _buttonEvents.tryEmit(kind)
+            }
+            return
+        }
 
         // Track state line only to suppress the accompanying level line after an on/off toggle
         if (lower.startsWith("state:")) {

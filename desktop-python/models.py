@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import math
 import uuid
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 DEFAULT_CONTROL_FREQUENCIES_HZ: List[float] = [
     20.0, 28.0, 36.0, 45.0, 55.0, 70.0, 85.0, 105.0, 130.0, 165.0
@@ -56,6 +58,17 @@ class ThresholdMode(str, Enum):
     FPM = "FPM"
 
 
+class MediaContextCategory(str, Enum):
+    MUSIC = "Music"
+    VIDEO = "Video / Cinema"
+    VOICE = "Voice / Calls"
+
+
+BASS_OFF_PRESET_ID = "__BASS_OFF__"
+PRESET_SHARE_PREFIX = "CRUSHER1:"
+PRESET_SCHEMA_VERSION = 1
+
+
 class AppLanguage(str, Enum):
     SYSTEM = "System"
     DE = "Deutsch"
@@ -102,9 +115,13 @@ class BassEngineConfig:
     aftershock_threshold: float = 76.0   # 55.0 .. 90.0 (%)
     aftershock_decay_ms: float = 420.0   # 150.0 .. 900.0 ms
     haptic_balance: float = 0.0          # -1.0 (Left) .. 0.0 (Center) .. +1.0 (Right)
+    haptic_protection_enabled: bool = False
+    auto_context_enabled: bool = False
+    context_preset_map: Dict[str, str] = field(default_factory=dict)
     game_telemetry_enabled: bool = False
     start_at_launch: bool = False
     start_minimized: bool = False
+    minimize_to_tray_on_close: bool = True
     threshold_db: float = -32.0  # Master offset / average threshold (-55..0 dB)
     auto_threshold_sensitivity: float = 0.45
     attack_ms: float = 25.0
@@ -141,9 +158,13 @@ class BassEngineConfig:
             "aftershock_threshold": self.aftershock_threshold,
             "aftershock_decay_ms": self.aftershock_decay_ms,
             "haptic_balance": self.haptic_balance,
+            "haptic_protection_enabled": self.haptic_protection_enabled,
+            "auto_context_enabled": self.auto_context_enabled,
+            "context_preset_map": dict(self.context_preset_map),
             "game_telemetry_enabled": self.game_telemetry_enabled,
             "start_at_launch": self.start_at_launch,
             "start_minimized": self.start_minimized,
+            "minimize_to_tray_on_close": self.minimize_to_tray_on_close,
             "threshold_db": self.threshold_db,
             "auto_threshold_sensitivity": self.auto_threshold_sensitivity,
             "attack_ms": self.attack_ms,
@@ -216,9 +237,16 @@ class BassEngineConfig:
             aftershock_threshold=float(data.get("aftershock_threshold", 76.0)),
             aftershock_decay_ms=float(data.get("aftershock_decay_ms", 420.0)),
             haptic_balance=float(data.get("haptic_balance", 0.0)),
+            haptic_protection_enabled=bool(data.get("haptic_protection_enabled", False)),
+            auto_context_enabled=bool(data.get("auto_context_enabled", False)),
+            context_preset_map={
+                str(k): str(v)
+                for k, v in (data.get("context_preset_map") or {}).items()
+            },
             game_telemetry_enabled=bool(data.get("game_telemetry_enabled", False)),
             start_at_launch=bool(data.get("start_at_launch", False)),
             start_minimized=bool(data.get("start_minimized", False)),
+            minimize_to_tray_on_close=bool(data.get("minimize_to_tray_on_close", True)),
             threshold_db=base_thr,
             auto_threshold_sensitivity=float(data.get("auto_threshold_sensitivity", 0.45)),
             attack_ms=float(data.get("attack_ms", 25.0)),
@@ -232,6 +260,127 @@ class BassPreset:
     name: str
     config: BassEngineConfig
     is_built_in: bool = False
+
+
+def export_preset_payload(preset: BassPreset) -> dict:
+    """Builds the cross-platform v1 preset JSON dict (compatible with Android PresetShareCodec)."""
+    cfg = preset.config
+    ctrl = sorted(cfg.control_points, key=lambda p: p.frequency_hz)
+    thr = sorted(cfg.threshold_points, key=lambda p: p.frequency_hz)
+    return {
+        "schemaVersion": PRESET_SCHEMA_VERSION,
+        "type": "crusher_preset",
+        "name": preset.name.strip() or "Imported Preset",
+        "controlPoints": [{"frequencyHz": float(p.frequency_hz), "boostPercent": float(p.boost_percent)} for p in ctrl],
+        "thresholdPoints": [{"frequencyHz": float(p.frequency_hz), "boostPercent": float(p.boost_percent)} for p in thr],
+        "thresholdDb": float(cfg.threshold_db),
+        "attackMs": float(cfg.attack_ms),
+        "releaseMs": float(cfg.release_ms),
+        "controlMode": cfg.control_mode.name,
+        "thresholdMode": cfg.threshold_mode.name,
+        "autoProfile": cfg.auto_profile.name,
+        "autoThresholdSensitivity": float(cfg.auto_threshold_sensitivity),
+    }
+
+
+def export_preset_json(preset: BassPreset) -> str:
+    return json.dumps(export_preset_payload(preset), indent=2, ensure_ascii=False)
+
+
+def export_preset_share_code(preset: BassPreset) -> str:
+    compact = json.dumps(export_preset_payload(preset), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(compact).decode("ascii").rstrip("=")
+    return f"{PRESET_SHARE_PREFIX}{encoded}"
+
+
+def import_preset_from_string(raw_input: str) -> Tuple[Optional[BassPreset], Optional[str]]:
+    """Parses & validates either a CRUSHER1:<base64> share code or JSON text. Returns (preset, error)."""
+    trimmed = (raw_input or "").strip()
+    if not trimmed:
+        return None, "Empty preset input"
+    try:
+        if trimmed.upper().startswith(PRESET_SHARE_PREFIX):
+            b64 = trimmed[len(PRESET_SHARE_PREFIX) :].strip()
+            if not b64:
+                return None, "Missing Base64 payload"
+            padded = b64 + "=" * ((4 - len(b64) % 4) % 4)
+            json_text = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        else:
+            json_text = trimmed
+        data = json.loads(json_text)
+    except Exception as exc:
+        return None, f"Invalid format: {exc}"
+
+    if not isinstance(data, dict):
+        return None, "Preset JSON must be an object"
+    if data.get("schemaVersion") != PRESET_SCHEMA_VERSION:
+        return None, f"Unsupported schemaVersion: {data.get('schemaVersion')}"
+    if data.get("type") != "crusher_preset":
+        return None, f"Invalid preset type: {data.get('type')}"
+    name = str(data.get("name", "")).strip()
+    if not name or len(name) > 64:
+        return None, "Preset name must be 1..64 characters"
+
+    raw_ctrl = data.get("controlPoints")
+    if not isinstance(raw_ctrl, list) or len(raw_ctrl) != len(DEFAULT_CONTROL_FREQUENCIES_HZ):
+        return None, f"Expected {len(DEFAULT_CONTROL_FREQUENCIES_HZ)} controlPoints"
+
+    def _finite(v: object, default: float) -> Optional[float]:
+        try:
+            f = float(v)  # type: ignore[arg-type]
+            return None if (math.isnan(f) or math.isinf(f)) else f
+        except Exception:
+            return None
+
+    clean_ctrl: List[FrequencyControlPoint] = []
+    for idx, item in enumerate(raw_ctrl):
+        if not isinstance(item, dict):
+            return None, "Invalid controlPoint entry"
+        boost = _finite(item.get("boostPercent", item.get("boost_percent")), 0.0)
+        if boost is None:
+            return None, "Invalid NaN/Inf boostPercent"
+        clean_ctrl.append(FrequencyControlPoint(DEFAULT_CONTROL_FREQUENCIES_HZ[idx], max(0.0, min(100.0, boost))))
+
+    thr_db = _finite(data.get("thresholdDb", -32.0), -32.0)
+    atk_ms = _finite(data.get("attackMs", 25.0), 25.0)
+    rel_ms = _finite(data.get("releaseMs", 180.0), 180.0)
+    sens = _finite(data.get("autoThresholdSensitivity", 0.45), 0.45)
+    if thr_db is None or atk_ms is None or rel_ms is None or sens is None:
+        return None, "Invalid NaN/Inf threshold or envelope value"
+
+    thr_db = max(MIN_THRESHOLD_DB, min(MAX_THRESHOLD_DB, thr_db))
+    raw_thr = data.get("thresholdPoints")
+    if isinstance(raw_thr, list) and len(raw_thr) == len(DEFAULT_CONTROL_FREQUENCIES_HZ):
+        clean_thr: List[FrequencyControlPoint] = []
+        for idx, item in enumerate(raw_thr):
+            val = _finite(item.get("boostPercent", item.get("boost_percent")) if isinstance(item, dict) else None, thr_db)
+            if val is None:
+                return None, "Invalid thresholdPoint value"
+            clean_thr.append(
+                FrequencyControlPoint(DEFAULT_CONTROL_FREQUENCIES_HZ[idx], max(MIN_THRESHOLD_DB, min(MAX_THRESHOLD_DB, val)))
+            )
+    else:
+        clean_thr = [FrequencyControlPoint(hz, thr_db) for hz in DEFAULT_CONTROL_FREQUENCIES_HZ]
+
+    def _enum_by_name(enum_cls, raw_val, fallback):
+        s = str(raw_val or "").strip().upper()
+        for member in enum_cls:
+            if member.name.upper() == s or str(member.value).upper() == s:
+                return member
+        return fallback
+
+    cfg = BassEngineConfig(
+        control_points=clean_ctrl,
+        threshold_points=clean_thr,
+        control_mode=_enum_by_name(BassControlMode, data.get("controlMode"), BassControlMode.AUTO_THRESHOLD),
+        threshold_mode=_enum_by_name(ThresholdMode, data.get("thresholdMode"), ThresholdMode.AUTO),
+        auto_profile=_enum_by_name(AutoBassProfile, data.get("autoProfile"), AutoBassProfile.AUTO),
+        threshold_db=thr_db,
+        auto_threshold_sensitivity=max(0.0, min(1.0, sens)),
+        attack_ms=max(MIN_ATTACK_MS, min(MAX_ATTACK_MS, atk_ms)),
+        release_ms=max(MIN_RELEASE_MS, min(MAX_RELEASE_MS, rel_ms)),
+    )
+    return BassPreset(id="imported_preview", name=name, config=cfg, is_built_in=False), None
 
 
 def _make_points(*boosts: float) -> List[FrequencyControlPoint]:
@@ -482,3 +631,323 @@ class PresetStorage:
         if self._data.get("active_custom_eq_preset_id") == preset_id:
             self._data["active_custom_eq_preset_id"] = None
         self._save()
+
+    # ------------------------------------------------------------------
+    # Visual Block-Based Plugin Rules (Cross-Platform JSON AST v1)
+    # ------------------------------------------------------------------
+
+    def list_plugins(self) -> List["PluginRule"]:
+        rules: List[PluginRule] = []
+        for raw in self._data.get("plugins", []):
+            try:
+                rules.append(validate_plugin_rule(PluginRule.from_dict(raw)))
+            except Exception:
+                continue
+        return rules
+
+    def save_plugins(self, rules: List["PluginRule"]) -> None:
+        cleaned = [validate_plugin_rule(r).to_dict() for r in rules]
+        self._data["plugins"] = cleaned
+        self._save()
+
+
+# ---------------------------------------------------------------------------
+# Cross-Platform Visual Block-Based Plugin Builder (Shared JSON AST v1)
+# ---------------------------------------------------------------------------
+
+PLUGIN_SHARE_PREFIX = "CRUSHER_PLUGIN1:"
+PLUGIN_SCHEMA_VERSION = 1
+PLUGIN_MAX_BLOCKS = 64
+PLUGIN_MAX_DEPTH = 4
+PLUGIN_MIN_DELAY_MS = 50
+PLUGIN_MAX_DELAY_MS = 10_000
+
+VALID_PLUGIN_TRIGGERS = {
+    "VOICE_PHRASE",
+    "BUTTON_SINGLE",
+    "BUTTON_DOUBLE",
+    "BUTTON_TRIPLE",
+    "BUTTON_LONG",
+    "WHEEL_UP",
+    "WHEEL_DOWN",
+    "ON_CONNECT",
+    "BATTERY_BELOW",
+}
+VALID_PLUGIN_CONDITIONS = {
+    "ACTIVE_PRESET_IS",
+    "BASS_IS_ON",
+    "BATTERY_BELOW",
+    "MEDIA_CATEGORY_IS",
+}
+VALID_PLUGIN_BLOCK_TYPES = {
+    "IF_ELSE",
+    "WAIT_DELAY",
+    "CYCLE_PRESETS",
+    "APPLY_PRESET",
+    "TOGGLE_BASS",
+    "ADJUST_PARAMETER",
+    "MEDIA_CONTROL",
+    "LAUNCH_TARGET",
+    "SHOW_NOTIFICATION",
+    "AUDIO_FEEDBACK",
+}
+VALID_BASS_ACTIONS = {"TOGGLE", "ON", "OFF"}
+VALID_MEDIA_ACTIONS = {"PLAY_PAUSE", "NEXT", "PREVIOUS", "VOLUME_UP", "VOLUME_DOWN"}
+VALID_FEEDBACK_KINDS = {"CHIME", "TTS"}
+VALID_PARAM_TARGETS = {
+    "THRESHOLD_DB",
+    "ATTACK_MS",
+    "RELEASE_MS",
+    *(f"BAND_{i}" for i in range(10)),
+}
+
+
+@dataclass
+class PluginTrigger:
+    kind: str = "VOICE_PHRASE"
+    phrase: str = ""
+    threshold_percent: int = 20
+
+    def to_dict(self) -> dict:
+        return {
+            "kind": self.kind,
+            "phrase": self.phrase,
+            "thresholdPercent": int(self.threshold_percent),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "PluginTrigger":
+        if not isinstance(data, dict):
+            raise ValueError("Plugin trigger must be an object")
+        return cls(
+            kind=str(data.get("kind", "VOICE_PHRASE")),
+            phrase=str(data.get("phrase", "")),
+            threshold_percent=int(data.get("thresholdPercent", 20)),
+        )
+
+
+@dataclass
+class PluginBlock:
+    id: str = ""
+    type: str = "TOGGLE_BASS"
+    condition_kind: str = "BASS_IS_ON"
+    condition_value: str = ""
+    condition_int: int = 20
+    then_blocks: List["PluginBlock"] = field(default_factory=list)
+    else_blocks: List["PluginBlock"] = field(default_factory=list)
+    delay_ms: int = 500
+    preset_names: List[str] = field(default_factory=list)
+    preset_name: str = ""
+    bass_action: str = "TOGGLE"
+    param_target: str = "THRESHOLD_DB"
+    delta: float = 0.0
+    media_action: str = "PLAY_PAUSE"
+    target_uri: str = ""
+    title: str = ""
+    message: str = ""
+    feedback_kind: str = "CHIME"
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "type": self.type,
+            "conditionKind": self.condition_kind,
+            "conditionValue": self.condition_value,
+            "conditionInt": int(self.condition_int),
+            "thenBlocks": [b.to_dict() for b in self.then_blocks],
+            "elseBlocks": [b.to_dict() for b in self.else_blocks],
+            "delayMs": int(self.delay_ms),
+            "presetNames": list(self.preset_names),
+            "presetName": self.preset_name,
+            "bassAction": self.bass_action,
+            "paramTarget": self.param_target,
+            "delta": round(float(self.delta), 3),
+            "mediaAction": self.media_action,
+            "targetUri": self.target_uri,
+            "title": self.title,
+            "message": self.message,
+            "feedbackKind": self.feedback_kind,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "PluginBlock":
+        if not isinstance(data, dict):
+            raise ValueError("Plugin block must be an object")
+        if "type" not in data:
+            raise ValueError("Plugin block missing required 'type' field")
+        return cls(
+            id=str(data.get("id", "")),
+            type=str(data["type"]),
+            condition_kind=str(data.get("conditionKind", "BASS_IS_ON")),
+            condition_value=str(data.get("conditionValue", "")),
+            condition_int=int(data.get("conditionInt", 20)),
+            then_blocks=[cls.from_dict(b) for b in (data.get("thenBlocks") or [])],
+            else_blocks=[cls.from_dict(b) for b in (data.get("elseBlocks") or [])],
+            delay_ms=int(data.get("delayMs", 500)),
+            preset_names=[str(x) for x in (data.get("presetNames") or [])],
+            preset_name=str(data.get("presetName", "")),
+            bass_action=str(data.get("bassAction", "TOGGLE")),
+            param_target=str(data.get("paramTarget", "THRESHOLD_DB")),
+            delta=float(data.get("delta", 0.0)),
+            media_action=str(data.get("mediaAction", "PLAY_PAUSE")),
+            target_uri=str(data.get("targetUri", "")),
+            title=str(data.get("title", "")),
+            message=str(data.get("message", "")),
+            feedback_kind=str(data.get("feedbackKind", "CHIME")),
+        )
+
+
+@dataclass
+class PluginRule:
+    schema_version: int = PLUGIN_SCHEMA_VERSION
+    type: str = "crusher_plugin"
+    id: str = field(default_factory=lambda: f"plugin_{uuid.uuid4().hex[:8]}")
+    name: str = "New Automation"
+    enabled: bool = True
+    trigger: PluginTrigger = field(default_factory=PluginTrigger)
+    blocks: List[PluginBlock] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "schemaVersion": int(self.schema_version),
+            "type": self.type,
+            "id": self.id,
+            "name": self.name,
+            "enabled": bool(self.enabled),
+            "trigger": self.trigger.to_dict(),
+            "blocks": [b.to_dict() for b in self.blocks],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "PluginRule":
+        if not isinstance(data, dict):
+            raise ValueError("Plugin JSON must be an object")
+        for req in ("schemaVersion", "type", "trigger", "blocks"):
+            if req not in data:
+                raise ValueError(f"Missing required plugin field: {req}")
+        if not isinstance(data["blocks"], list):
+            raise ValueError("Plugin 'blocks' must be a list")
+        return cls(
+            schema_version=int(data["schemaVersion"]),
+            type=str(data["type"]),
+            id=str(data.get("id") or f"plugin_{uuid.uuid4().hex[:8]}"),
+            name=str(data.get("name", "")),
+            enabled=bool(data.get("enabled", True)),
+            trigger=PluginTrigger.from_dict(data["trigger"]),
+            blocks=[PluginBlock.from_dict(b) for b in data["blocks"]],
+        )
+
+
+def _validate_blocks(blocks: List[PluginBlock], depth: int, counter: List[int]) -> List[PluginBlock]:
+    if depth > PLUGIN_MAX_DEPTH:
+        raise ValueError(f"Plugin nesting exceeds max depth ({PLUGIN_MAX_DEPTH})")
+    out: List[PluginBlock] = []
+    for blk in blocks:
+        counter[0] += 1
+        if counter[0] > PLUGIN_MAX_BLOCKS:
+            raise ValueError(f"Plugin exceeds max block count ({PLUGIN_MAX_BLOCKS})")
+        btype = str(blk.type).upper()
+        if btype not in VALID_PLUGIN_BLOCK_TYPES:
+            raise ValueError(f"Invalid plugin block type: {blk.type}")
+        ckind = str(blk.condition_kind).upper()
+        if ckind not in VALID_PLUGIN_CONDITIONS:
+            raise ValueError(f"Invalid conditionKind: {blk.condition_kind}")
+        bass_act = str(blk.bass_action).upper()
+        if bass_act not in VALID_BASS_ACTIONS:
+            raise ValueError(f"Invalid bassAction: {blk.bass_action}")
+        media_act = str(blk.media_action).upper()
+        if media_act not in VALID_MEDIA_ACTIONS:
+            raise ValueError(f"Invalid mediaAction: {blk.media_action}")
+        fb_kind = str(blk.feedback_kind).upper()
+        if fb_kind not in VALID_FEEDBACK_KINDS:
+            raise ValueError(f"Invalid feedbackKind: {blk.feedback_kind}")
+        ptarget = str(blk.param_target).upper()
+        if ptarget not in VALID_PARAM_TARGETS:
+            raise ValueError(f"Invalid paramTarget: {blk.param_target}")
+        if math.isnan(blk.delta) or math.isinf(blk.delta):
+            raise ValueError("Block delta must be finite")
+        then_b = _validate_blocks(blk.then_blocks, depth + 1, counter) if btype == "IF_ELSE" else []
+        else_b = _validate_blocks(blk.else_blocks, depth + 1, counter) if btype == "IF_ELSE" else []
+        out.append(
+            PluginBlock(
+                id=(blk.id.strip() or f"blk_{uuid.uuid4().hex[:6]}"),
+                type=btype,
+                condition_kind=ckind,
+                condition_value=blk.condition_value.strip(),
+                condition_int=max(1, min(100, int(blk.condition_int))),
+                then_blocks=then_b,
+                else_blocks=else_b,
+                delay_ms=max(PLUGIN_MIN_DELAY_MS, min(PLUGIN_MAX_DELAY_MS, int(blk.delay_ms))),
+                preset_names=[s.strip() for s in blk.preset_names if s.strip()][:12],
+                preset_name=blk.preset_name.strip(),
+                bass_action=bass_act,
+                param_target=ptarget,
+                delta=max(-1000.0, min(1000.0, float(blk.delta))),
+                media_action=media_act,
+                target_uri=blk.target_uri.strip(),
+                title=blk.title.strip(),
+                message=blk.message.strip(),
+                feedback_kind=fb_kind,
+            )
+        )
+    return out
+
+
+def validate_plugin_rule(rule: PluginRule) -> PluginRule:
+    if int(rule.schema_version) != PLUGIN_SCHEMA_VERSION:
+        raise ValueError(f"Unsupported plugin schemaVersion: {rule.schema_version}")
+    if rule.type != "crusher_plugin":
+        raise ValueError(f"Invalid plugin type: {rule.type}")
+    name = rule.name.strip()
+    if not name or len(name) > 64:
+        raise ValueError("Plugin name must be 1..64 characters")
+    tkind = str(rule.trigger.kind).upper()
+    if tkind not in VALID_PLUGIN_TRIGGERS:
+        raise ValueError(f"Invalid trigger kind: {rule.trigger.kind}")
+    phrase = rule.trigger.phrase.strip()[:64]
+    if tkind == "VOICE_PHRASE" and not phrase:
+        raise ValueError("Voice phrase trigger requires a non-empty phrase")
+    clean_trigger = PluginTrigger(
+        kind=tkind,
+        phrase=phrase,
+        threshold_percent=max(1, min(99, int(rule.trigger.threshold_percent))),
+    )
+    counter = [0]
+    clean_blocks = _validate_blocks(rule.blocks, 0, counter)
+    return PluginRule(
+        schema_version=PLUGIN_SCHEMA_VERSION,
+        type="crusher_plugin",
+        id=(rule.id.strip() or f"plugin_{uuid.uuid4().hex[:8]}"),
+        name=name,
+        enabled=bool(rule.enabled),
+        trigger=clean_trigger,
+        blocks=clean_blocks,
+    )
+
+
+def export_plugin_json(rule: PluginRule) -> str:
+    clean = validate_plugin_rule(rule)
+    return json.dumps(clean.to_dict(), indent=2, ensure_ascii=False)
+
+
+def export_plugin_share_code(rule: PluginRule) -> str:
+    clean = validate_plugin_rule(rule)
+    raw = json.dumps(clean.to_dict(), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    return f"{PLUGIN_SHARE_PREFIX}{encoded}"
+
+
+def import_plugin_from_string(text: str) -> PluginRule:
+    trimmed = (text or "").strip()
+    if not trimmed:
+        raise ValueError("Empty plugin input")
+    if trimmed.upper().startswith(PLUGIN_SHARE_PREFIX):
+        b64 = trimmed[len(PLUGIN_SHARE_PREFIX):].strip()
+        if not b64:
+            raise ValueError("Missing Base64 payload")
+        padded = b64 + "=" * ((4 - len(b64) % 4) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        data = json.loads(raw)
+    else:
+        data = json.loads(trimmed)
+    return validate_plugin_rule(PluginRule.from_dict(data))

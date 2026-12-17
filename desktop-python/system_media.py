@@ -162,6 +162,80 @@ class SystemMediaController:
         elif shutil.which("pactl"):
             subprocess.Popen(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-5%"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    @staticmethod
+    def classify_app_name(app_name: str) -> Optional[str]:
+        """Classifies a process/app name into 'MUSIC', 'VIDEO', 'VOICE', or None."""
+        low = (app_name or "").lower()
+        if any(k in low for k in ("discord", "zoom", "teams", "skype", "slack", "telegram", "whatsapp", "webex", "meet", "facetime")):
+            return "VOICE"
+        if any(k in low for k in ("netflix", "vlc", "mpv", "plex", "disney", "twitch", "youtube", "kodi", "mpc-hc", "potplayer", "quicktime")):
+            return "VIDEO"
+        if any(k in low for k in ("spotify", "music", "tidal", "deezer", "foobar", "itunes", "rhythmbox", "clementine", "aimp", "winamp", "soundcloud")):
+            return "MUSIC"
+        return None
+
+    def detect_active_media_category(self) -> Optional[str]:
+        """Detects active desktop audio session category ('MUSIC', 'VIDEO', 'VOICE') across Windows/Linux/macOS."""
+        if sys.platform == "win32":
+            # 1. Preferred: pycaw AudioUtilities active WASAPI sessions
+            try:
+                from pycaw.pycaw import AudioUtilities  # type: ignore
+
+                sessions = AudioUtilities.GetAllSessions()
+                found: list[str] = []
+                for sess in sessions:
+                    if getattr(sess, "State", 0) == 1 and sess.Process is not None:
+                        cat = self.classify_app_name(sess.Process.name())
+                        if cat:
+                            found.append(cat)
+                if "VOICE" in found:
+                    return "VOICE"
+                if "VIDEO" in found:
+                    return "VIDEO"
+                if "MUSIC" in found:
+                    return "MUSIC"
+            except Exception:
+                pass
+            return None
+
+        if sys.platform == "darwin":
+            try:
+                out = subprocess.check_output(
+                    ["osascript", "-e", 'tell application "System Events" to get name of every process whose background only is false'],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=1.5,
+                )
+                cats = [c for p in out.split(",") if (c := self.classify_app_name(p.strip()))]
+                for prio in ("VOICE", "VIDEO", "MUSIC"):
+                    if prio in cats:
+                        return prio
+            except Exception:
+                pass
+            return None
+
+        # Linux: PipeWire / PulseAudio sink-inputs
+        if shutil.which("pactl"):
+            try:
+                out = subprocess.check_output(
+                    ["pactl", "list", "sink-inputs"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=1.5,
+                )
+                cats = []
+                for line in out.splitlines():
+                    if "application.name" in line or "application.process.binary" in line:
+                        cat = self.classify_app_name(line)
+                        if cat:
+                            cats.append(cat)
+                for prio in ("VOICE", "VIDEO", "MUSIC"):
+                    if prio in cats:
+                        return prio
+            except Exception:
+                pass
+        return None
+
     def open_spotify(self) -> None:
         try:
             if sys.platform == "win32":

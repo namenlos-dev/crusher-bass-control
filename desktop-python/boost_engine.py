@@ -521,6 +521,8 @@ class FrequencyBoostEngine:
         self._stabilizer_peak_ema = 75.0
         self._aftershock_level = 0.0
         self._aftershock_ts_ms = -1.0
+        self._sub_hold_ema = 0.0
+        self._battery_percent: Optional[int] = None
         self._display_freqs = np.linspace(SPECTRUM_MIN_HZ, SPECTRUM_MAX_HZ, DISPLAY_BIN_COUNT, dtype=np.float32)
         self._control_freqs = np.array(DEFAULT_CONTROL_FREQUENCIES_HZ, dtype=np.float32)
 
@@ -532,6 +534,20 @@ class FrequencyBoostEngine:
         with self._lock:
             return self._config
 
+    def set_battery_percent(self, percent: Optional[int]) -> None:
+        with self._lock:
+            self._battery_percent = None if percent is None else max(0, min(100, int(percent)))
+
+    def low_battery_scale_factor(self) -> float:
+        cfg = self._config
+        if not cfg.haptic_protection_enabled:
+            return 1.0
+        bat = self._battery_percent
+        if bat is None or bat > 25:
+            return 1.0
+        frac = max(0.0, min(1.0, (max(5, min(25, bat)) - 5) / 20.0))
+        return 0.55 + frac * 0.45
+
     def reset_envelope(self) -> None:
         with self._lock:
             self._envelope = 0.0
@@ -541,6 +557,7 @@ class FrequencyBoostEngine:
             self._stabilizer_peak_ema = 75.0
             self._aftershock_level = 0.0
             self._aftershock_ts_ms = -1.0
+            self._sub_hold_ema = 0.0
             self._threshold_ctrl.reset()
             self._full_auto.reset()
 
@@ -793,6 +810,17 @@ class FrequencyBoostEngine:
                     if self._aftershock_level < 2.0:
                         self._aftershock_level = 0.0
                 raw_target = max(raw_target, self._aftershock_level)
+
+            # 4. Haptic Safety Limiter (20-45 Hz sustained clipping protection) & Low-Battery Scaling
+            if cfg.haptic_protection_enabled:
+                sub_20_45_peak = float(np.max(band_dbs[:4]))  # 20, 28, 36, 45 Hz
+                sub_norm = max(0.0, min(1.0, (sub_20_45_peak + 40.0) / 40.0))
+                self._sub_hold_ema = self._sub_hold_ema * 0.90 + sub_norm * 0.10
+                if raw_target > 72.0 and self._sub_hold_ema > 0.65:
+                    raw_target = min(86.0, 72.0 + (raw_target - 72.0) * 0.42)
+                bat_scale = self.low_battery_scale_factor()
+                if bat_scale < 0.999:
+                    raw_target = max(0.0, min(100.0, raw_target * bat_scale))
 
             smoothed = self._apply_envelope(raw_target, timestamp_ms, eff_attack, eff_release)
             return EngineAnalysisFrame(

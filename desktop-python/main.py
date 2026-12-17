@@ -13,6 +13,8 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -21,6 +23,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMenu,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -49,6 +52,7 @@ from spatial_audio import DesktopSpatialAudioController
 from models import (
     AppLanguage,
     AutoBassProfile,
+    BASS_OFF_PRESET_ID,
     BassControlMode,
     BassEngineConfig,
     BassPreset,
@@ -62,9 +66,17 @@ from models import (
     MIN_ATTACK_MS,
     MIN_RELEASE_MS,
     MIN_THRESHOLD_DB,
+    MediaContextCategory,
+    PluginRule,
     PresetStorage,
     ThresholdMode,
+    export_preset_json,
+    export_preset_share_code,
+    import_preset_from_string,
 )
+from plugin_builder import PluginBuilderDialog
+from plugin_engine import PluginActionHost, PluginRuntimeEngine, PluginRuntimeState
+from profile_wizard import ProfileWizardDialog
 from spectrum_widget import (
     HapticRingGauge,
     HeadsetIllustrationWidget,
@@ -364,6 +376,8 @@ class CrusherDesktopWindow(QMainWindow):
         self.headset_model: str = "S6CAW"
         self.headset_fwv: str = "5.1.0"
         self.headset_chip: str = "AB1568"
+        self._last_auto_context_cat: Optional[str] = None
+        self._last_sent_level: int = 0
         self.spatial_audio = DesktopSpatialAudioController()
         self.spatial_backend_label: str = ""
         self._force_quit: bool = False
@@ -407,6 +421,9 @@ class CrusherDesktopWindow(QMainWindow):
         self.vosk_manager = VoskModelManager()
         self.opus_decoder: Optional[OpusFrameDecoder] = None
         self.voice_engine: Optional[SkullVoiceEngine] = None
+        self.plugins: List[PluginRule] = self.storage.list_plugins()
+        self._last_battery_for_plugins: Optional[int] = None
+        self.plugin_runtime = self._create_plugin_runtime()
 
         self._build_ui()
         self._setup_tray()
@@ -438,6 +455,11 @@ class CrusherDesktopWindow(QMainWindow):
         self._battery_timer = QTimer(self)
         self._battery_timer.timeout.connect(self._poll_headset_battery)
         self._battery_timer.start(60000)
+
+        # Poll active media context every 4 seconds when Auto-Profile Switching is enabled
+        self._context_timer = QTimer(self)
+        self._context_timer.timeout.connect(self._poll_media_context)
+        self._context_timer.start(4000)
 
     # ------------------------------------------------------------------ UI setup
     def _build_ui(self) -> None:
@@ -1255,6 +1277,60 @@ class CrusherDesktopWindow(QMainWindow):
         copy_cfg_btn.clicked.connect(self._on_copy_cs2_cfg)
         lay.addWidget(copy_cfg_btn)
 
+        lay.addWidget(self._hairline())
+
+        # 5. Haptic Protection / Battery Saver
+        prot_row = QHBoxLayout()
+        prot_row.setSpacing(10)
+        prot_text = QVBoxLayout()
+        prot_text.setSpacing(2)
+        self.haptic_prot_title_lbl = QLabel("Haptic Protection / Battery Saver")
+        self.haptic_prot_title_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #F3F4F6; background: transparent;")
+        self.haptic_prot_desc_lbl = QLabel("Soft-limits sustained 20–45 Hz peaks & scales gain on low battery.")
+        self.haptic_prot_desc_lbl.setObjectName("Muted")
+        self.haptic_prot_desc_lbl.setWordWrap(True)
+        prot_text.addWidget(self.haptic_prot_title_lbl)
+        prot_text.addWidget(self.haptic_prot_desc_lbl)
+        prot_row.addLayout(prot_text, 1)
+        self.haptic_prot_btn = ToggleSwitch(self.config.haptic_protection_enabled)
+        self.haptic_prot_btn.toggled.connect(lambda _c: self._on_haptic_protection_toggle())
+        prot_row.addWidget(self.haptic_prot_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(prot_row)
+
+        lay.addWidget(self._hairline())
+
+        # 6. Auto-Profile Switching (Media / App Context)
+        ctx_hdr = QHBoxLayout()
+        ctx_hdr.setSpacing(10)
+        ctx_text = QVBoxLayout()
+        ctx_text.setSpacing(2)
+        self.auto_ctx_title_lbl = QLabel("Auto-Profile (Media Context)")
+        self.auto_ctx_title_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #F3F4F6; background: transparent;")
+        self.auto_ctx_status_lbl = QLabel("Switch preset by Music / Video / Voice")
+        self.auto_ctx_status_lbl.setObjectName("Muted")
+        ctx_text.addWidget(self.auto_ctx_title_lbl)
+        ctx_text.addWidget(self.auto_ctx_status_lbl)
+        ctx_hdr.addLayout(ctx_text, 1)
+        self.auto_ctx_btn = ToggleSwitch(self.config.auto_context_enabled)
+        self.auto_ctx_btn.toggled.connect(lambda _c: self._on_auto_context_toggle())
+        ctx_hdr.addWidget(self.auto_ctx_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(ctx_hdr)
+
+        self.ctx_combos: Dict[str, QComboBox] = {}
+        self.ctx_map_widget = QWidget()
+        ctx_grid = QGridLayout(self.ctx_map_widget)
+        ctx_grid.setContentsMargins(0, 2, 0, 2)
+        ctx_grid.setSpacing(6)
+        for r_i, cat in enumerate(MediaContextCategory):
+            lbl = QLabel(cat.value)
+            lbl.setObjectName("Muted")
+            cb = QComboBox()
+            cb.currentIndexChanged.connect(lambda _i, k=cat.name: self._on_context_map_changed(k))
+            ctx_grid.addWidget(lbl, r_i, 0)
+            ctx_grid.addWidget(cb, r_i, 1)
+            self.ctx_combos[cat.name] = cb
+        lay.addWidget(self.ctx_map_widget)
+
         return card
 
     def _build_app_card(self) -> QFrame:
@@ -1303,6 +1379,24 @@ class CrusherDesktopWindow(QMainWindow):
         m_row.addWidget(self.start_min_btn, 0, Qt.AlignVCenter)
         lay.addLayout(m_row)
 
+        # 3. Minimize to tray on close
+        t_row = QHBoxLayout()
+        t_row.setSpacing(10)
+        t_text = QVBoxLayout()
+        t_text.setSpacing(2)
+        self.min_tray_title_lbl = QLabel("Minimize to tray on close")
+        self.min_tray_title_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px; color: #F3F4F6; background: transparent;")
+        self.min_tray_desc_lbl = QLabel("Keep live DSP, voice control & wheel running in background.")
+        self.min_tray_desc_lbl.setObjectName("Muted")
+        self.min_tray_desc_lbl.setWordWrap(True)
+        t_text.addWidget(self.min_tray_title_lbl)
+        t_text.addWidget(self.min_tray_desc_lbl)
+        t_row.addLayout(t_text, 1)
+        self.min_tray_btn = ToggleSwitch(self.config.minimize_to_tray_on_close)
+        self.min_tray_btn.toggled.connect(lambda _c: self._on_minimize_to_tray_toggle())
+        t_row.addWidget(self.min_tray_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(t_row)
+
         lay.addWidget(self._hairline())
 
         # Hardware metadata footer (matching EVO Companion bottom-right card)
@@ -1339,7 +1433,14 @@ class CrusherDesktopWindow(QMainWindow):
         tray.setIcon(self.app_icon)
         tray.setToolTip("Crusher ANC 2 Companion")
         menu = QMenu(self)
-        self.tray_show_action = QAction("Show Window", self)
+        self.tray_bass_action = QAction("Bass: ON (Pause)", self)
+        self.tray_bass_action.triggered.connect(self._on_toggle_pause)
+        menu.addAction(self.tray_bass_action)
+
+        self.tray_presets_menu = menu.addMenu("Switch Preset")
+        menu.addSeparator()
+
+        self.tray_show_action = QAction("Open Window", self)
         self.tray_show_action.triggered.connect(self._restore_from_tray)
         self.tray_quit_action = QAction("Quit", self)
         self.tray_quit_action.triggered.connect(self._quit_app)
@@ -1350,6 +1451,18 @@ class CrusherDesktopWindow(QMainWindow):
         tray.activated.connect(self._on_tray_activated)
         tray.show()
         self.tray_icon = tray
+        self._rebuild_tray_presets_menu()
+
+    def _rebuild_tray_presets_menu(self) -> None:
+        if not hasattr(self, "tray_presets_menu") or self.tray_presets_menu is None:
+            return
+        self.tray_presets_menu.clear()
+        for preset in self.storage.list_presets():
+            act = QAction(preset.name, self)
+            act.setCheckable(True)
+            act.setChecked(preset.id == self.active_preset_id)
+            act.triggered.connect(lambda _=False, p=preset: self._select_preset(p))
+            self.tray_presets_menu.addAction(act)
 
     def _restore_from_tray(self) -> None:
         self.showNormal()
@@ -1652,6 +1765,28 @@ class CrusherDesktopWindow(QMainWindow):
         hdr.addWidget(self.save_preset_btn)
         lay.addLayout(hdr)
 
+        # Profile Wizard + Import / Export row
+        io_row = QHBoxLayout()
+        io_row.setSpacing(6)
+        self.wizard_btn = QPushButton("Sound Check / Wizard")
+        self.wizard_btn.setObjectName("Chip")
+        self.wizard_btn.clicked.connect(self._on_open_profile_wizard)
+        self.export_preset_btn = QPushButton("Export")
+        self.export_preset_btn.setObjectName("Chip")
+        self.export_preset_btn.clicked.connect(self._on_export_preset_dialog)
+        self.import_preset_btn = QPushButton("Import")
+        self.import_preset_btn.setObjectName("Chip")
+        self.import_preset_btn.clicked.connect(self._on_import_preset_dialog)
+        io_row.addWidget(self.wizard_btn, 2)
+        io_row.addWidget(self.export_preset_btn, 1)
+        io_row.addWidget(self.import_preset_btn, 1)
+        lay.addLayout(io_row)
+
+        self.plugin_builder_btn = QPushButton("Visual Block Plugin Builder")
+        self.plugin_builder_btn.setObjectName("Chip")
+        self.plugin_builder_btn.clicked.connect(self._on_open_plugin_builder)
+        lay.addWidget(self.plugin_builder_btn)
+
         self.presets_grid = QGridLayout()
         self.presets_grid.setSpacing(6)
         lay.addLayout(self.presets_grid)
@@ -1755,6 +1890,10 @@ class CrusherDesktopWindow(QMainWindow):
         self.start_launch_desc_lbl.setText(s["start_at_launch_desc"])
         self.start_min_title_lbl.setText(s["start_minimized_title"])
         self.start_min_desc_lbl.setText(s["start_minimized_desc"])
+        if hasattr(self, "plugin_builder_btn"):
+            self.plugin_builder_btn.setText(
+                f"{s['plugin_builder_title']} ({sum(1 for r in self.plugins if r.enabled)}/{len(self.plugins)})"
+            )
         if self.tray_icon is not None:
             self.tray_show_action.setText(s["tray_show"])
             self.tray_quit_action.setText(s["tray_quit"])
@@ -1918,6 +2057,184 @@ class CrusherDesktopWindow(QMainWindow):
             self.active_preset_id = saved.id
             self._rebuild_preset_buttons()
 
+    def _on_open_profile_wizard(self) -> None:
+        s = get_strings(self.config.language)
+        dlg = ProfileWizardDialog(
+            base_config=self.config,
+            haptic_lab=self.haptic_lab,
+            on_preview_config=lambda cfg: self.engine.update_config(cfg),
+            on_save_preset=self._on_wizard_save_preset,
+            get_live_level=lambda: self._last_sent_level,
+            strings=s,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _on_wizard_save_preset(self, name: str, cfg: BassEngineConfig) -> None:
+        saved = self.storage.add_custom_preset(name, cfg)
+        self.config = cfg
+        self.active_preset_id = saved.id
+        self._commit_config()
+
+    def _on_export_preset_dialog(self) -> None:
+        s = get_strings(self.config.language)
+        presets = self.storage.list_presets()
+        active = next((p for p in presets if p.id == self.active_preset_id), None)
+        target = active or BassPreset(id="active", name="Current Profile", config=self.config, is_built_in=False)
+        share_code = export_preset_share_code(target)
+        json_text = export_preset_json(target)
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"{s.get('preset_export_title', 'Export Preset')} — {target.name}")
+        dlg.setMinimumWidth(480)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+        lay.addWidget(QLabel(s.get("preset_share_code_lbl", "Share Code (Base64):")))
+        code_box = QPlainTextEdit(share_code)
+        code_box.setReadOnly(True)
+        code_box.setFixedHeight(90)
+        lay.addWidget(code_box)
+
+        row = QHBoxLayout()
+        b_copy = QPushButton(s.get("btn_copy_code", "Copy Share Code"))
+        b_copy.setObjectName("PrimaryBtn")
+        b_copy.clicked.connect(lambda: QApplication.clipboard().setText(share_code))
+        b_json = QPushButton(s.get("btn_save_json", "Save .json"))
+        b_json.setObjectName("Chip")
+
+        def _save_json() -> None:
+            path, _ = QFileDialog.getSaveFileName(
+                dlg, s.get("btn_save_json", "Save .json"), f"{target.name.replace(' ', '_')}.json", "JSON (*.json)"
+            )
+            if path:
+                Path(path).write_text(json_text, encoding="utf-8")
+
+        b_json.clicked.connect(_save_json)
+        b_close = QPushButton(s.get("btn_close", "Close"))
+        b_close.setObjectName("Chip")
+        b_close.clicked.connect(dlg.accept)
+        row.addWidget(b_copy)
+        row.addWidget(b_json)
+        row.addStretch(1)
+        row.addWidget(b_close)
+        lay.addLayout(row)
+        dlg.exec()
+
+    def _on_import_preset_dialog(self) -> None:
+        s = get_strings(self.config.language)
+        dlg = QDialog(self)
+        dlg.setWindowTitle(s.get("preset_import_title", "Import Preset (Share Code or JSON)"))
+        dlg.setMinimumWidth(500)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+        lay.addWidget(QLabel(s.get("preset_import_hint", "Paste a CRUSHER1:... share code or load a .json file:")))
+        inp = QPlainTextEdit()
+        inp.setFixedHeight(110)
+        lay.addWidget(inp)
+
+        preview_lbl = QLabel("")
+        preview_lbl.setObjectName("Muted")
+        preview_lbl.setWordWrap(True)
+        lay.addWidget(preview_lbl)
+
+        parsed_holder: List[Optional[BassPreset]] = [None]
+        b_apply = QPushButton(s.get("btn_import_apply", "Import & Apply"))
+        b_apply.setObjectName("PrimaryBtn")
+        b_apply.setEnabled(False)
+
+        def _validate() -> None:
+            preset, err = import_preset_from_string(inp.toPlainText())
+            parsed_holder[0] = preset
+            if preset is not None:
+                c = preset.config
+                preview_lbl.setStyleSheet("color: #34D399; font-family: Consolas; font-size: 11.5px;")
+                preview_lbl.setText(
+                    f"✓ {preset.name}  |  Mode: {c.control_mode.value}  |  "
+                    f"THR: {c.threshold_db:.1f} dB  |  ATK: {c.attack_ms:.0f} ms  |  REL: {c.release_ms:.0f} ms"
+                )
+                b_apply.setEnabled(True)
+            else:
+                preview_lbl.setStyleSheet("color: #F87171; font-size: 11.5px;")
+                preview_lbl.setText(err or "Invalid preset")
+                b_apply.setEnabled(False)
+
+        inp.textChanged.connect(_validate)
+
+        def _load_file() -> None:
+            path, _ = QFileDialog.getOpenFileName(dlg, "Open Preset JSON", "", "JSON (*.json);;All Files (*)")
+            if path:
+                inp.setPlainText(Path(path).read_text(encoding="utf-8"))
+
+        def _do_import() -> None:
+            p = parsed_holder[0]
+            if p is not None:
+                saved = self.storage.add_custom_preset(p.name, p.config)
+                self._select_preset(saved)
+                dlg.accept()
+
+        b_apply.clicked.connect(_do_import)
+        row = QHBoxLayout()
+        b_file = QPushButton(s.get("btn_load_json", "Load .json"))
+        b_file.setObjectName("Chip")
+        b_file.clicked.connect(_load_file)
+        b_cancel = QPushButton(s.get("btn_cancel", "Cancel"))
+        b_cancel.setObjectName("Chip")
+        b_cancel.clicked.connect(dlg.reject)
+        row.addWidget(b_file)
+        row.addStretch(1)
+        row.addWidget(b_cancel)
+        row.addWidget(b_apply)
+        lay.addLayout(row)
+        dlg.exec()
+
+    def _on_haptic_protection_toggle(self) -> None:
+        self.config.haptic_protection_enabled = not self.config.haptic_protection_enabled
+        self._commit_config()
+
+    def _on_auto_context_toggle(self) -> None:
+        self.config.auto_context_enabled = not self.config.auto_context_enabled
+        self._last_auto_context_cat = None
+        self._commit_config()
+
+    def _on_context_map_changed(self, cat_key: str) -> None:
+        cb = self.ctx_combos.get(cat_key)
+        if cb is None:
+            return
+        val = str(cb.currentData() or "")
+        if val:
+            self.config.context_preset_map[cat_key] = val
+        else:
+            self.config.context_preset_map.pop(cat_key, None)
+        self._commit_config()
+
+    def _poll_media_context(self) -> None:
+        if not self.config.auto_context_enabled:
+            return
+        cat = self.media.detect_active_media_category()
+        if not cat:
+            return
+        self.auto_ctx_status_lbl.setText(f"Active: {cat}")
+        if cat == self._last_auto_context_cat:
+            return
+        mapped_id = self.config.context_preset_map.get(cat)
+        if not mapped_id:
+            return
+        self._last_auto_context_cat = cat
+        if mapped_id == BASS_OFF_PRESET_ID:
+            if not self.is_paused:
+                self._on_toggle_pause()
+            return
+        presets = self.storage.list_presets()
+        target = next((p for p in presets if p.id == mapped_id), None)
+        if target is not None:
+            if self.is_paused:
+                self._on_toggle_pause()
+            self._select_preset(target)
+
+    def _on_minimize_to_tray_toggle(self) -> None:
+        self.config.minimize_to_tray_on_close = not self.config.minimize_to_tray_on_close
+        self._commit_config()
+
     def _select_preset(self, preset: BassPreset) -> None:
         current_lang = self.config.language
         current_wheel_enabled = self.config.wheel_control_enabled
@@ -1925,6 +2242,10 @@ class CrusherDesktopWindow(QMainWindow):
         current_3d = self.config.spatial_3d_enabled
         current_launch = self.config.start_at_launch
         current_min = self.config.start_minimized
+        current_tray = self.config.minimize_to_tray_on_close
+        current_prot = self.config.haptic_protection_enabled
+        current_ctx_on = self.config.auto_context_enabled
+        current_ctx_map = dict(self.config.context_preset_map)
         self.config = BassEngineConfig.from_dict(preset.config.to_dict())
         self.config.language = current_lang
         self.config.wheel_control_enabled = current_wheel_enabled
@@ -1932,6 +2253,10 @@ class CrusherDesktopWindow(QMainWindow):
         self.config.spatial_3d_enabled = current_3d
         self.config.start_at_launch = current_launch
         self.config.start_minimized = current_min
+        self.config.minimize_to_tray_on_close = current_tray
+        self.config.haptic_protection_enabled = current_prot
+        self.config.auto_context_enabled = current_ctx_on
+        self.config.context_preset_map = current_ctx_map
         self.active_preset_id = preset.id
         self._commit_config()
 
@@ -2135,6 +2460,7 @@ class CrusherDesktopWindow(QMainWindow):
                 on_wake_word=self._on_voice_wake_word,
                 on_timeout=lambda: self.media.resume_if_paused_for_wake_word(),
                 on_command=lambda c: self.signals.voice_command.emit(c),
+                on_custom_transcript=self._on_plugin_voice_transcript,
             )
             if not eng.start(self.vosk_manager.model_dir):
                 dec.release()
@@ -2256,6 +2582,8 @@ class CrusherDesktopWindow(QMainWindow):
             self._refresh_headset_controls()
             if self.voice_enabled:
                 self._start_voice_pipeline()
+            for rule in self.plugin_runtime.match_event_rules(self.plugins, "ON_CONNECT"):
+                self.plugin_runtime.execute_rule_async(rule)
         elif status == "connecting":
             self.status_label.setText(s["status_connecting"])
             self.top_status_pill.setText("● CONNECTING")
@@ -2270,6 +2598,7 @@ class CrusherDesktopWindow(QMainWindow):
             self.top_status_pill.style().unpolish(self.top_status_pill)
             self.top_status_pill.style().polish(self.top_status_pill)
             self.headset_battery = None
+            self.engine.set_battery_percent(None)
             self.haptic_ring.set_battery(None, connected=False)
             self.headset_visual.set_connected(False)
             self.headset_body.hide()
@@ -2419,8 +2748,13 @@ class CrusherDesktopWindow(QMainWindow):
             self.multipoint_enabled = value
             self._refresh_headset_controls()
         elif kind == "battery" and isinstance(value, int):
+            prev_bat = self._last_battery_for_plugins
+            self._last_battery_for_plugins = value
             self.headset_battery = value
+            self.engine.set_battery_percent(value)
             self.haptic_ring.set_battery(value, connected=self.bt.is_connected)
+            for rule in self.plugin_runtime.match_battery_drop_rules(self.plugins, prev_bat, value):
+                self.plugin_runtime.execute_rule_async(rule)
         elif kind == "model" and isinstance(value, str):
             self.headset_model = value
             self.status_label.setText(f"firmware {self.headset_fwv} • {self.headset_model}")
@@ -2439,6 +2773,17 @@ class CrusherDesktopWindow(QMainWindow):
                         cb.setCurrentIndex(i)
                         break
                 cb.blockSignals(False)
+            low_btn = btn_id.lower()
+            btn_kind = (
+                "BUTTON_TRIPLE" if ("3x" in low_btn or "triple" in low_btn)
+                else "BUTTON_DOUBLE" if ("2x" in low_btn or "double" in low_btn)
+                else "BUTTON_LONG" if ("hold" in low_btn or "long" in low_btn)
+                else "BUTTON_SINGLE" if ("1x" in low_btn or "single" in low_btn or "press" in low_btn)
+                else None
+            )
+            if btn_kind:
+                for rule in self.plugin_runtime.match_event_rules(self.plugins, btn_kind):
+                    self.plugin_runtime.execute_rule_async(rule)
 
     def _refresh_headset_controls(self) -> None:
         s = get_strings(self.config.language)
@@ -2471,10 +2816,14 @@ class CrusherDesktopWindow(QMainWindow):
             threading.Thread(target=self.bt.query_battery, daemon=True).start()
 
     def _on_level_sent(self, level: int) -> None:
+        self._last_sent_level = level
         self.level_badge.setText(f"{level} / 100")
         self.level_bar.setValue(level)
 
     def _on_wheel_scroll(self, direction: int) -> None:
+        wheel_kind = "WHEEL_UP" if direction > 0 else "WHEEL_DOWN"
+        for rule in self.plugin_runtime.match_event_rules(self.plugins, wheel_kind):
+            self.plugin_runtime.execute_rule_async(rule)
         if not self.config.wheel_control_enabled:
             return
         if self.config.control_mode == BassControlMode.MANUAL:
@@ -2672,11 +3021,18 @@ class CrusherDesktopWindow(QMainWindow):
         else:
             self.meta_mode_val.setText("Manual")
 
-        # Extras toggles (DSP Bass Boost, 3D Sound, Gaming Mode & Telemetry)
+        # Extras toggles (DSP Bass Boost, 3D Sound, Gaming Mode, Telemetry, Protection & Auto-Context)
         self.dsp_boost_btn.setChecked(self.config.dsp_bass_boost)
         self.spatial_3d_btn.setChecked(self.config.spatial_3d_enabled)
         self.gaming_mode_btn.setChecked(self.config.gaming_mode)
         self.telemetry_btn.setChecked(self.config.game_telemetry_enabled)
+        self.haptic_prot_btn.setChecked(self.config.haptic_protection_enabled)
+        self.auto_ctx_btn.setChecked(self.config.auto_context_enabled)
+        self.ctx_map_widget.setVisible(self.config.auto_context_enabled)
+        self.min_tray_btn.setChecked(self.config.minimize_to_tray_on_close)
+
+        if hasattr(self, "tray_bass_action") and self.tray_bass_action is not None:
+            self.tray_bass_action.setText("Bass: OFF (Resume)" if self.is_paused else "Bass: ON (Pause)")
 
         # Smart Haptics DSP chips & Advanced sliders
         for btn, active in (
@@ -2724,11 +3080,183 @@ class CrusherDesktopWindow(QMainWindow):
             btn.setProperty("selectedOrange", sel)
             btn.clicked.connect(lambda _=False, p=preset: self._select_preset(p))
             self.presets_grid.addWidget(btn, i // 2, i % 2)
+        self._rebuild_tray_presets_menu()
+        self._refresh_context_combos()
+
+    # ------------------------------------------------------------------ Visual Block Plugin Builder
+    def _create_plugin_runtime(self) -> PluginRuntimeEngine:
+        win = self
+
+        class _DesktopHost(PluginActionHost):
+            def get_state(self) -> PluginRuntimeState:
+                active_name = None
+                for p in win.storage.list_presets():
+                    if p.id == win.active_preset_id:
+                        active_name = p.name
+                        break
+                return PluginRuntimeState(
+                    active_preset_name=active_name,
+                    is_bass_active=not win.is_paused,
+                    battery_percent=win.headset_battery,
+                    media_category=win._last_auto_context,
+                )
+
+            def apply_preset_by_name(self, preset_name: str) -> None:
+                def _run() -> None:
+                    presets = win.storage.list_presets()
+                    target = next((p for p in presets if p.name.lower() == preset_name.lower()), None)
+                    if target is None:
+                        target = next((p for p in presets if preset_name.lower() in p.name.lower()), None)
+                    if target is not None:
+                        win.is_paused = False
+                        win._select_preset(target)
+
+                QTimer.singleShot(0, _run)
+
+            def set_bass_state(self, action: str) -> None:
+                def _run() -> None:
+                    act = action.upper()
+                    if act == "ON":
+                        win.is_paused = False
+                    elif act == "OFF":
+                        win.is_paused = True
+                        win.engine.reset_envelope()
+                        win.bt.send_zero_level()
+                    else:
+                        win._on_toggle_pause()
+                        return
+                    win._apply_language()
+                    win._update_tray_bass_label()
+
+                QTimer.singleShot(0, _run)
+
+            def adjust_parameter(self, param_target: str, delta: float) -> None:
+                def _run() -> None:
+                    pt = param_target.upper()
+                    if pt == "THRESHOLD_DB":
+                        win.config.threshold_db = max(MIN_THRESHOLD_DB, min(MAX_THRESHOLD_DB, win.config.threshold_db + delta))
+                        win.config.threshold_points = [
+                            FrequencyControlPoint(
+                                p.frequency_hz,
+                                max(MIN_THRESHOLD_DB, min(MAX_THRESHOLD_DB, p.boost_percent + delta)),
+                            )
+                            for p in win.config.threshold_points
+                        ]
+                    elif pt == "ATTACK_MS":
+                        win.config.attack_ms = max(MIN_ATTACK_MS, min(MAX_ATTACK_MS, win.config.attack_ms + delta))
+                    elif pt == "RELEASE_MS":
+                        win.config.release_ms = max(MIN_RELEASE_MS, min(MAX_RELEASE_MS, win.config.release_ms + delta))
+                    elif pt.startswith("BAND_"):
+                        try:
+                            idx = int(pt.replace("BAND_", ""))
+                            if 0 <= idx < len(win.config.control_points):
+                                cur = win.config.control_points[idx]
+                                win.config.control_points[idx] = FrequencyControlPoint(
+                                    cur.frequency_hz,
+                                    max(0.0, min(100.0, cur.boost_percent + delta)),
+                                )
+                        except ValueError:
+                            pass
+                    win._commit_config()
+
+                QTimer.singleShot(0, _run)
+
+            def perform_media_control(self, media_action: str) -> None:
+                act = media_action.upper()
+                if act == "NEXT":
+                    win.media.media_next()
+                elif act == "PREVIOUS":
+                    win.media.media_previous()
+                elif act == "VOLUME_UP":
+                    win.media.volume_up()
+                elif act == "VOLUME_DOWN":
+                    win.media.volume_down()
+                else:
+                    win.media.media_play_pause()
+
+            def launch_target(self, target_uri: str) -> None:
+                import webbrowser
+                import subprocess
+                u = target_uri.strip()
+                if not u:
+                    return
+                if u.lower().startswith(("http://", "https://")):
+                    webbrowser.open(u)
+                else:
+                    try:
+                        subprocess.Popen(u, shell=False)
+                    except Exception:
+                        webbrowser.open(u)
+
+            def show_notification(self, title: str, message: str) -> None:
+                def _run() -> None:
+                    if win.tray_icon is not None:
+                        win.tray_icon.showMessage(title, message, QSystemTrayIcon.Information, 3500)
+
+                QTimer.singleShot(0, _run)
+
+            def play_audio_feedback(self, feedback_kind: str, message: str) -> None:
+                if feedback_kind.upper() == "TTS" and message.strip():
+                    win.tts.speak(message.strip())
+                else:
+                    play_wake_ding()
+
+        return PluginRuntimeEngine(_DesktopHost())
+
+    def _on_plugin_voice_transcript(self, transcript: str) -> bool:
+        matched = self.plugin_runtime.match_voice_rules(self.plugins, transcript)
+        if not matched:
+            return False
+        for rule in matched:
+            self.plugin_runtime.execute_rule_async(rule)
+        return True
+
+    def _save_plugins_list(self, rules: List[PluginRule]) -> None:
+        self.plugins = list(rules)
+        self.storage.save_plugins(self.plugins)
+        self._apply_language()
+
+    def _on_open_plugin_builder(self) -> None:
+        dlg = PluginBuilderDialog(
+            plugins=self.plugins,
+            presets=self.storage.list_presets(),
+            strings=get_strings(self.config.language),
+            on_save_plugins=self._save_plugins_list,
+            on_test_run=lambda rule: self.plugin_runtime.execute_rule_async(rule),
+            parent=self,
+        )
+        dlg.exec()
+
+    def _refresh_context_combos(self) -> None:
+        if not hasattr(self, "ctx_combos"):
+            return
+        presets = self.storage.list_presets()
+        for cat_key, cb in self.ctx_combos.items():
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItem("— No Change —", "")
+            cb.addItem("Bass Off", BASS_OFF_PRESET_ID)
+            for p in presets:
+                cb.addItem(p.name, p.id)
+            cur = self.config.context_preset_map.get(cat_key, "")
+            idx = cb.findData(cur)
+            cb.setCurrentIndex(idx if idx >= 0 else 0)
+            cb.blockSignals(False)
 
     def closeEvent(self, event) -> None:
+        if (
+            not self._force_quit
+            and self.config.minimize_to_tray_on_close
+            and self.tray_icon is not None
+            and self.tray_icon.isVisible()
+        ):
+            event.ignore()
+            self.hide()
+            return
         self._ui_timer.stop()
         self._auto_connect_timer.stop()
         self._battery_timer.stop()
+        self._context_timer.stop()
         self.haptic_lab.shutdown()
         self.audio.stop()
         self._stop_voice_pipeline()

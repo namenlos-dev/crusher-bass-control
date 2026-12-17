@@ -20,6 +20,7 @@ import com.crusher.basscontrol.data.CrusherWheelAction
 import com.crusher.basscontrol.data.CustomEqPreset
 import com.crusher.basscontrol.data.DefaultCustomEqPresets
 import com.crusher.basscontrol.data.DefaultPresets
+import com.crusher.basscontrol.data.MediaContextCategory
 import com.crusher.basscontrol.data.ThresholdMode
 import com.crusher.basscontrol.voice.VoiceControlState
 import kotlinx.coroutines.Job
@@ -288,6 +289,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val hapticLabStatus: StateFlow<String> = controller.hapticLabStatus
     val hapticTimerRemainingSec: StateFlow<Int> = controller.hapticTimerRemainingSec
     val hapticSweepFreqHz: StateFlow<Int> = controller.hapticSweepFreqHz
+    val activeMediaCategory: StateFlow<MediaContextCategory?> = controller.activeMediaCategory
+
+    fun onPreviewWizardConfig(config: BassEngineConfig) {
+        controller.updateEngineConfig(config)
+    }
+
+    fun onStartDemoLoop(kind: String) = controller.hapticPulsePlayer.startDemoLoop(kind)
+
+    fun onStopDemoLoop() = controller.hapticPulsePlayer.stopDemoLoop()
+
+    fun onSaveWizardPreset(name: String, config: BassEngineConfig) {
+        val cleanName = name.trim().ifEmpty { "Personal Profile" }
+        _config.value = config
+        controller.updateEngineConfig(config)
+        viewModelScope.launch {
+            val saved = repository.saveCustomPreset(cleanName, config)
+            _activePresetId.value = saved.id
+        }
+    }
+
+    fun exportPresetShareCode(preset: BassPreset): String = repository.exportPresetShareCode(preset)
+
+    fun exportPresetJson(preset: BassPreset): String = repository.exportPresetJson(preset)
+
+    fun parseImportedPreset(rawInput: String): Result<BassPreset> = repository.parseImportedPreset(rawInput)
+
+    fun onSaveImportedPreset(imported: BassPreset) {
+        val current = _config.value
+        val merged = imported.config.copy(
+            language = current.language,
+            wheelControlEnabled = current.wheelControlEnabled,
+            wheelAction = current.wheelAction,
+            hapticProtectionEnabled = current.hapticProtectionEnabled,
+            autoContextEnabled = current.autoContextEnabled,
+            contextPresetMap = current.contextPresetMap,
+            notificationHapticsEnabled = current.notificationHapticsEnabled,
+            notificationTtsEnabled = current.notificationTtsEnabled,
+            notificationTtsLanguage = current.notificationTtsLanguage,
+            notificationAllowedPackages = current.notificationAllowedPackages
+        )
+        _config.value = merged
+        controller.updateEngineConfig(merged)
+        viewModelScope.launch {
+            val saved = repository.saveCustomPreset(imported.name, merged)
+            _activePresetId.value = saved.id
+        }
+    }
+
+    fun onToggleHapticProtection(enabled: Boolean) {
+        val current = _config.value
+        applyConfigUpdate(current.copy(hapticProtectionEnabled = enabled), presetId = _activePresetId.value)
+    }
+
+    fun onToggleAutoContext(enabled: Boolean) {
+        val current = _config.value
+        applyConfigUpdate(current.copy(autoContextEnabled = enabled), presetId = _activePresetId.value)
+    }
+
+    fun onSetContextPresetMapping(category: MediaContextCategory, presetId: String?) {
+        val current = _config.value
+        val updated = current.contextPresetMap.toMutableMap()
+        if (presetId.isNullOrBlank()) {
+            updated.remove(category.name)
+        } else {
+            updated[category.name] = presetId
+        }
+        applyConfigUpdate(current.copy(contextPresetMap = updated), presetId = _activePresetId.value)
+    }
 
     fun isMetronomeRunning(): Boolean = controller.hapticPulsePlayer.isMetronomeRunning
 
@@ -682,6 +751,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _activePresetId.value = null
             }
         }
+    }
+
+    val plugins: StateFlow<List<com.crusher.basscontrol.data.PluginRule>> = repository.plugins.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = emptyList()
+    )
+
+    fun onSavePlugins(rules: List<com.crusher.basscontrol.data.PluginRule>) {
+        viewModelScope.launch {
+            repository.savePlugins(rules)
+        }
+    }
+
+    fun onExportPluginShareCode(rule: com.crusher.basscontrol.data.PluginRule): String =
+        repository.exportPluginShareCode(rule)
+
+    fun onExportPluginJson(rule: com.crusher.basscontrol.data.PluginRule): String =
+        repository.exportPluginJson(rule)
+
+    fun onParseImportedPlugin(raw: String): Result<com.crusher.basscontrol.data.PluginRule> =
+        repository.parseImportedPlugin(raw)
+
+    fun onTestRunPlugin(rule: com.crusher.basscontrol.data.PluginRule) {
+        controller.requestPluginTestRun(rule)
     }
 
     private fun applyConfigUpdate(newConfig: BassEngineConfig, presetId: String?) {

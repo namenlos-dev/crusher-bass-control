@@ -20,6 +20,7 @@ import com.crusher.basscontrol.data.AutoBassProfile
 import com.crusher.basscontrol.data.BassControlMode
 import com.crusher.basscontrol.data.BassEngineConfig
 import com.crusher.basscontrol.data.DefaultPresets
+import com.crusher.basscontrol.data.MediaContextCategory
 import com.crusher.basscontrol.voice.VoiceControlState
 import com.crusher.basscontrol.voice.VoskModelManager
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -49,6 +50,13 @@ class CrusherServiceController(context: Context) {
 
     private val _hapticSweepFreqHz = MutableStateFlow(0)
     val hapticSweepFreqHz: StateFlow<Int> = _hapticSweepFreqHz.asStateFlow()
+
+    private val _activeMediaCategory = MutableStateFlow<MediaContextCategory?>(null)
+    val activeMediaCategory: StateFlow<MediaContextCategory?> = _activeMediaCategory.asStateFlow()
+
+    internal fun setActiveMediaCategory(category: MediaContextCategory?) {
+        _activeMediaCategory.value = category
+    }
 
     val hapticPulsePlayer = HapticPulsePlayer(
         setHapticLevel = { level, force -> bluetoothManager.enqueueLevel(level, force) },
@@ -109,6 +117,13 @@ class CrusherServiceController(context: Context) {
 
     private val _lastVoiceCommand = MutableStateFlow<String?>(null)
     val lastVoiceCommand: StateFlow<String?> = _lastVoiceCommand.asStateFlow()
+
+    private val _pluginTestRunRequests = kotlinx.coroutines.flow.MutableSharedFlow<com.crusher.basscontrol.data.PluginRule>(extraBufferCapacity = 8)
+    val pluginTestRunRequests: kotlinx.coroutines.flow.SharedFlow<com.crusher.basscontrol.data.PluginRule> = _pluginTestRunRequests
+
+    fun requestPluginTestRun(rule: com.crusher.basscontrol.data.PluginRule) {
+        _pluginTestRunRequests.tryEmit(rule)
+    }
 
     @Volatile
     private var _isUiVisible: Boolean = true

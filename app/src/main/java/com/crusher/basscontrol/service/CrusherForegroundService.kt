@@ -10,7 +10,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -22,12 +24,20 @@ import com.crusher.basscontrol.R
 import com.crusher.basscontrol.audio.AudioVisualizerCapture
 import com.crusher.basscontrol.bluetooth.BluetoothConnectionState
 import com.crusher.basscontrol.data.AutoBassProfile
+import com.crusher.basscontrol.data.BASS_OFF_PRESET_ID
 import com.crusher.basscontrol.data.BassControlMode
 import com.crusher.basscontrol.data.BassEngineConfig
 import com.crusher.basscontrol.data.CrusherWheelAction
+import com.crusher.basscontrol.data.MediaContextCategory
+import com.crusher.basscontrol.data.PluginActionHost
+import com.crusher.basscontrol.data.PluginRule
+import com.crusher.basscontrol.data.PluginRuntimeEngine
+import com.crusher.basscontrol.data.PluginRuntimeState
+import com.crusher.basscontrol.data.PluginTriggerKind
 import com.crusher.basscontrol.voice.ChimePlayer
 import com.crusher.basscontrol.voice.OpusFrameDecoder
 import com.crusher.basscontrol.voice.SkullVoiceEngine
+import com.crusher.basscontrol.voice.VoiceCommand
 import com.crusher.basscontrol.voice.VoiceCommandExecutor
 import com.crusher.basscontrol.voice.VoiceControlState
 import com.crusher.basscontrol.voice.VoiceFeedbackManager
@@ -70,6 +80,17 @@ class CrusherForegroundService : Service() {
 
     private var lastTrackKey: String? = null
     private var isTrackReceiverRegistered = false
+    private var lastAppliedContextCategory: MediaContextCategory? = null
+    private var playbackCallback: AudioManager.AudioPlaybackCallback? = null
+    private lateinit var pluginRuntime: PluginRuntimeEngine
+    @Volatile
+    private var cachedPlugins: List<PluginRule> = emptyList()
+    @Volatile
+    private var lastBatteryForPlugins: Int? = null
+    @Volatile
+    private var wasConnectedForPlugins: Boolean = false
+    @Volatile
+    private var cachedActivePresetName: String? = null
 
     /**
      * Listens for Spotify (Device Broadcast Status) and standard Android music track-change
@@ -102,9 +123,292 @@ class CrusherForegroundService : Service() {
         notificationManager = getSystemService(NotificationManager::class.java)
         voiceFeedback = VoiceFeedbackManager(applicationContext)
         createNotificationChannel()
+        initPluginRuntime()
         registerTrackChangeReceiver()
         observeStateForNotifications()
+        observeHeadsetBatteryForProtection()
+        registerAudioPlaybackContextMonitor()
         observeCrusherWheelEvents()
+        observePluginEvents()
+    }
+
+    private fun initPluginRuntime() {
+        val presetRepository = (application as CrusherApplication).presetRepository
+        val host = object : PluginActionHost {
+            override fun getState(): PluginRuntimeState = PluginRuntimeState(
+                activePresetName = cachedActivePresetName,
+                isBassActive = !controller.isPaused.value,
+                batteryPercent = controller.headsetSettings.value.batteryPercent,
+                mediaCategory = controller.activeMediaCategory.value
+            )
+
+            override fun applyPresetByName(presetName: String) {
+                serviceScope.launch {
+                    val all = presetRepository.allPresets.first()
+                    val target = all.firstOrNull { it.name.equals(presetName, ignoreCase = true) }
+                        ?: all.firstOrNull { it.name.contains(presetName, ignoreCase = true) }
+                        ?: return@launch
+                    controller.setPausedState(false)
+                    controller.applyExternalConfigUpdate(presetId = target.id) { current ->
+                        target.config.copy(
+                            language = current.language,
+                            wheelControlEnabled = current.wheelControlEnabled,
+                            wheelAction = current.wheelAction,
+                            hapticProtectionEnabled = current.hapticProtectionEnabled,
+                            autoContextEnabled = current.autoContextEnabled,
+                            contextPresetMap = current.contextPresetMap
+                        )
+                    }
+                    updateNotification()
+                }
+            }
+
+            override fun setBassState(action: String) {
+                val nowPaused = when (action.uppercase()) {
+                    "ON" -> false
+                    "OFF" -> true
+                    else -> !controller.isPaused.value
+                }
+                controller.setPausedState(nowPaused)
+                if (nowPaused) {
+                    controller.boostEngine.resetEnvelope()
+                    controller.bluetoothManager.sendZeroLevel()
+                }
+                updateNotification()
+            }
+
+            override fun adjustParameter(paramTarget: String, delta: Float) {
+                controller.applyExternalConfigUpdate { current ->
+                    when {
+                        paramTarget == "THRESHOLD_DB" -> {
+                            val nextThr = (current.thresholdDb + delta).coerceIn(
+                                BassEngineConfig.MIN_THRESHOLD_DB,
+                                BassEngineConfig.MAX_THRESHOLD_DB
+                            )
+                            val shifted = current.thresholdPoints.map { pt ->
+                                pt.copy(
+                                    boostPercent = (pt.boostPercent + delta).coerceIn(
+                                        BassEngineConfig.MIN_THRESHOLD_DB,
+                                        BassEngineConfig.MAX_THRESHOLD_DB
+                                    )
+                                )
+                            }
+                            current.copy(thresholdDb = nextThr, thresholdPoints = shifted)
+                        }
+                        paramTarget == "ATTACK_MS" -> current.copy(
+                            attackMs = (current.attackMs + delta).coerceIn(
+                                BassEngineConfig.MIN_ATTACK_MS,
+                                BassEngineConfig.MAX_ATTACK_MS
+                            )
+                        )
+                        paramTarget == "RELEASE_MS" -> current.copy(
+                            releaseMs = (current.releaseMs + delta).coerceIn(
+                                BassEngineConfig.MIN_RELEASE_MS,
+                                BassEngineConfig.MAX_RELEASE_MS
+                            )
+                        )
+                        paramTarget.startsWith("BAND_") -> {
+                            val idx = paramTarget.removePrefix("BAND_").toIntOrNull()
+                            if (idx != null && idx in current.controlPoints.indices) {
+                                val updated = current.controlPoints.mapIndexed { i, pt ->
+                                    if (i == idx) pt.copy(boostPercent = (pt.boostPercent + delta).coerceIn(0f, 100f))
+                                    else pt
+                                }
+                                current.copy(controlPoints = updated)
+                            } else current
+                        }
+                        else -> current
+                    }
+                }
+            }
+
+            override fun performMediaControl(mediaAction: String) {
+                val exec = voiceExecutor ?: VoiceCommandExecutor(
+                    context = applicationContext,
+                    onBassPause = {},
+                    onBassResume = {},
+                    onBassFullAuto = {},
+                    onSelectAutoProfile = {}
+                )
+                val cmd = when (mediaAction.uppercase()) {
+                    "NEXT" -> VoiceCommand.MediaNext
+                    "PREVIOUS" -> VoiceCommand.MediaPrevious
+                    "VOLUME_UP" -> VoiceCommand.VolumeUp
+                    "VOLUME_DOWN" -> VoiceCommand.VolumeDown
+                    else -> VoiceCommand.MediaPlayPause
+                }
+                exec.execute(cmd)
+            }
+
+            override fun launchTarget(targetUri: String) {
+                runCatching {
+                    val trimmed = targetUri.trim()
+                    val intent = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(trimmed))
+                    } else {
+                        packageManager.getLaunchIntentForPackage(trimmed)
+                            ?: Intent(Intent.ACTION_VIEW, android.net.Uri.parse(trimmed))
+                    }
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(intent)
+                }.onFailure {
+                    Log.w(TAG, "Plugin launchTarget failed for '$targetUri': ${it.message}")
+                }
+            }
+
+            override fun showNotification(title: String, message: String) {
+                val n = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_crusher_notification)
+                    .setContentTitle(title)
+                    .setContentText(message)
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setAutoCancel(true)
+                    .build()
+                notificationManager.notify((System.currentTimeMillis() and 0x7FFF).toInt() + 2000, n)
+            }
+
+            override fun playAudioFeedback(feedbackKind: String, message: String) {
+                if (feedbackKind.equals("TTS", ignoreCase = true) && message.isNotBlank()) {
+                    voiceFeedback?.speak(message)
+                } else {
+                    ChimePlayer.playWakePling()
+                }
+            }
+        }
+        pluginRuntime = PluginRuntimeEngine(host)
+    }
+
+    private fun observePluginEvents() {
+        val presetRepository = (application as CrusherApplication).presetRepository
+        serviceScope.launch {
+            presetRepository.plugins.collect { list -> cachedPlugins = list }
+        }
+        serviceScope.launch {
+            combine(presetRepository.allPresets, presetRepository.activePresetId) { presets, activeId ->
+                presets.firstOrNull { it.id == activeId }?.name
+            }.collect { name -> cachedActivePresetName = name }
+        }
+        serviceScope.launch {
+            controller.bluetoothManager.buttonEvents.collect { kind ->
+                pluginRuntime.matchEventRules(cachedPlugins, kind).forEach { rule ->
+                    serviceScope.launch { pluginRuntime.executeRule(rule) }
+                }
+            }
+        }
+        serviceScope.launch {
+            controller.connectionState.collect { state ->
+                val isConn = state is BluetoothConnectionState.Connected
+                if (isConn && !wasConnectedForPlugins) {
+                    pluginRuntime.matchEventRules(cachedPlugins, PluginTriggerKind.ON_CONNECT).forEach { rule ->
+                        serviceScope.launch { pluginRuntime.executeRule(rule) }
+                    }
+                }
+                wasConnectedForPlugins = isConn
+            }
+        }
+        serviceScope.launch {
+            controller.pluginTestRunRequests.collect { rule ->
+                serviceScope.launch { pluginRuntime.executeRule(rule) }
+            }
+        }
+    }
+
+    private fun observeHeadsetBatteryForProtection() {
+        serviceScope.launch {
+            controller.headsetSettings.collect { settings ->
+                val pct = settings.batteryPercent
+                controller.boostEngine.setBatteryPercent(pct)
+                if (pct != null) {
+                    val prev = lastBatteryForPlugins
+                    lastBatteryForPlugins = pct
+                    pluginRuntime.matchBatteryDropRules(cachedPlugins, prev, pct).forEach { rule ->
+                        serviceScope.launch { pluginRuntime.executeRule(rule) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun registerAudioPlaybackContextMonitor() {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val cb = object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+                val fromAudio = detectCategoryFromPlaybackConfigs(configs.orEmpty())
+                val fromSession = CrusherNotificationListener.detectActiveMediaCategory(applicationContext)
+                val resolved = fromSession ?: fromAudio
+                controller.setActiveMediaCategory(resolved)
+                if (resolved != null && resolved != lastAppliedContextCategory) {
+                    applyAutoContextProfile(resolved)
+                }
+            }
+        }
+        playbackCallback = cb
+        runCatching { audioManager.registerAudioPlaybackCallback(cb, null) }
+    }
+
+    private fun detectCategoryFromPlaybackConfigs(
+        configs: List<AudioPlaybackConfiguration>
+    ): MediaContextCategory? {
+        var hasVideo = false
+        var hasMusic = false
+        for (cfg in configs) {
+            val attrs = cfg.audioAttributes ?: continue
+            when (attrs.usage) {
+                AudioAttributes.USAGE_VOICE_COMMUNICATION,
+                AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING -> return MediaContextCategory.VOICE
+                AudioAttributes.USAGE_MEDIA -> {
+                    if (attrs.contentType == AudioAttributes.CONTENT_TYPE_MOVIE) {
+                        hasVideo = true
+                    } else if (attrs.contentType == AudioAttributes.CONTENT_TYPE_SPEECH) {
+                        return MediaContextCategory.VOICE
+                    } else {
+                        hasMusic = true
+                    }
+                }
+            }
+        }
+        return when {
+            hasVideo -> MediaContextCategory.VIDEO
+            hasMusic -> MediaContextCategory.MUSIC
+            else -> null
+        }
+    }
+
+    private fun applyAutoContextProfile(category: MediaContextCategory) {
+        val cfg = controller.boostEngine.getConfig()
+        if (!cfg.autoContextEnabled) return
+        val mappedId = cfg.contextPresetMap[category.name] ?: return
+        lastAppliedContextCategory = category
+
+        if (mappedId == BASS_OFF_PRESET_ID) {
+            controller.setPausedState(true)
+            controller.boostEngine.resetEnvelope()
+            controller.bluetoothManager.sendZeroLevel()
+            updateNotification()
+            return
+        }
+
+        serviceScope.launch {
+            val presetRepository = (application as CrusherApplication).presetRepository
+            val presets = presetRepository.allPresets.first()
+            val target = presets.firstOrNull { it.id == mappedId } ?: return@launch
+            controller.setPausedState(false)
+            controller.applyExternalConfigUpdate(presetId = target.id) { current ->
+                target.config.copy(
+                    language = current.language,
+                    wheelControlEnabled = current.wheelControlEnabled,
+                    wheelAction = current.wheelAction,
+                    hapticProtectionEnabled = current.hapticProtectionEnabled,
+                    autoContextEnabled = current.autoContextEnabled,
+                    contextPresetMap = current.contextPresetMap,
+                    notificationHapticsEnabled = current.notificationHapticsEnabled,
+                    notificationTtsEnabled = current.notificationTtsEnabled,
+                    notificationTtsLanguage = current.notificationTtsLanguage,
+                    notificationAllowedPackages = current.notificationAllowedPackages
+                )
+            }
+            updateNotification()
+        }
     }
 
     private fun observeCrusherWheelEvents() {
@@ -114,6 +418,15 @@ class CrusherForegroundService : Service() {
         // Scroll on Crusher Bass Wheel
         serviceScope.launch {
             controller.bluetoothManager.wheelEvents.collect { direction ->
+                // Trigger any matching WHEEL_UP / WHEEL_DOWN plugin rules
+                val wheelKind = if (direction > 0) PluginTriggerKind.WHEEL_UP else PluginTriggerKind.WHEEL_DOWN
+                val matchedWheelPlugins = pluginRuntime.matchEventRules(cachedPlugins, wheelKind)
+                if (matchedWheelPlugins.isNotEmpty()) {
+                    matchedWheelPlugins.forEach { rule ->
+                        serviceScope.launch { pluginRuntime.executeRule(rule) }
+                    }
+                }
+
                 val cfg = controller.boostEngine.getConfig()
                 if (!cfg.wheelControlEnabled) return@collect
                 when (cfg.controlMode) {
@@ -397,6 +710,18 @@ class CrusherForegroundService : Service() {
             onCommandRecognized = { cmd ->
                 controller.setLastVoiceCommand(cmd.label)
                 executor.execute(cmd)
+            },
+            onCustomTranscript = { transcript ->
+                val matched = pluginRuntime.matchVoiceRules(cachedPlugins, transcript)
+                if (matched.isNotEmpty()) {
+                    controller.setLastVoiceCommand("Plugin: ${matched.first().name}")
+                    matched.forEach { rule ->
+                        serviceScope.launch { pluginRuntime.executeRule(rule) }
+                    }
+                    true
+                } else {
+                    false
+                }
             }
         )
 
@@ -596,6 +921,13 @@ class CrusherForegroundService : Service() {
             }
             isTrackReceiverRegistered = false
         }
+        playbackCallback?.let { cb ->
+            runCatching {
+                val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                audioManager.unregisterAudioPlaybackCallback(cb)
+            }
+        }
+        playbackCallback = null
         audioCapture?.stop()
         audioCapture = null
         controller.bluetoothManager.stopVoiceStreamImmediate()

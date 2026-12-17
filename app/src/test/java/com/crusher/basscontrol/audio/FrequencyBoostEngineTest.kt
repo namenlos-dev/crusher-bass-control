@@ -3,7 +3,9 @@ package com.crusher.basscontrol.audio
 import com.crusher.basscontrol.data.AutoBassProfile
 import com.crusher.basscontrol.data.BassControlMode
 import com.crusher.basscontrol.data.BassEngineConfig
+import com.crusher.basscontrol.data.BassPreset
 import com.crusher.basscontrol.data.FrequencyControlPoint
+import com.crusher.basscontrol.data.PresetShareCodec
 import com.crusher.basscontrol.data.ThresholdMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -357,5 +359,96 @@ class FrequencyBoostEngineTest {
             frame = engine.processFft(quietTrack, 48_000_000, t)
         }
         assertEquals("Auto EQ → Warm", frame.detectedSignatureLabel)
+    }
+
+    @Test
+    fun hapticProtection_limitsSustainedSubBassAndScalesOnLowBattery() {
+        val baseConfig = BassEngineConfig(
+            controlMode = BassControlMode.MANUAL,
+            thresholdDb = -60f,
+            attackMs = 15f,
+            releaseMs = 200f,
+            hapticProtectionEnabled = false,
+            controlPoints = listOf(
+                FrequencyControlPoint(20f, 100f),
+                FrequencyControlPoint(27f, 100f),
+                FrequencyControlPoint(35f, 100f),
+                FrequencyControlPoint(45f, 100f),
+                FrequencyControlPoint(58f, 80f),
+                FrequencyControlPoint(72f, 60f),
+                FrequencyControlPoint(90f, 40f),
+                FrequencyControlPoint(110f, 20f),
+                FrequencyControlPoint(135f, 10f),
+                FrequencyControlPoint(165f, 0f)
+            )
+        )
+        val unprotected = FrequencyBoostEngine(baseConfig)
+        val protected = FrequencyBoostEngine(baseConfig.copy(hapticProtectionEnabled = true))
+        protected.setBatteryPercent(10)
+
+        val sustainedSubFft = ByteArray(1024).apply {
+            this[2] = 124
+            this[3] = 80
+        }
+        var t = 1_000L
+        var rawOut = 0
+        var safeOut = 0
+        repeat(35) {
+            t += 40L
+            rawOut = unprotected.processFft(sustainedSubFft, 48_000_000, t).targetLevel
+            safeOut = protected.processFft(sustainedSubFft, 48_000_000, t).targetLevel
+        }
+
+        assertTrue("Expected low-battery scale factor < 0.8 at 10%", protected.lowBatteryScaleFactor() < 0.8f)
+        assertTrue(
+            "Expected haptic protection + low battery ($safeOut) to reduce sustained extreme sub-bass below raw ($rawOut)",
+            safeOut < rawOut - 10
+        )
+    }
+
+    @Test
+    fun presetShareCodec_roundTripsShareCodeAndJsonAndRejectsMalformed() {
+        val original = BassPreset(
+            id = "wizard_test",
+            name = "Personal Profile",
+            config = BassEngineConfig(
+                controlMode = BassControlMode.MANUAL,
+                thresholdDb = -26f,
+                attackMs = 28f,
+                releaseMs = 290f,
+                controlPoints = listOf(
+                    FrequencyControlPoint(20f, 92f),
+                    FrequencyControlPoint(27f, 96f),
+                    FrequencyControlPoint(35f, 88f),
+                    FrequencyControlPoint(45f, 80f),
+                    FrequencyControlPoint(58f, 68f),
+                    FrequencyControlPoint(72f, 56f),
+                    FrequencyControlPoint(90f, 44f),
+                    FrequencyControlPoint(110f, 28f),
+                    FrequencyControlPoint(135f, 16f),
+                    FrequencyControlPoint(165f, 8f)
+                )
+            )
+        )
+
+        val shareCode = PresetShareCodec.exportShareCode(original)
+        assertTrue(shareCode.startsWith("CRUSHER1:"))
+        val fromCode = PresetShareCodec.importFromString(shareCode).getOrThrow()
+        assertEquals("Personal Profile", fromCode.name)
+        assertEquals(28f, fromCode.config.attackMs, 0.2f)
+        assertEquals(290f, fromCode.config.releaseMs, 0.2f)
+        assertEquals(-26f, fromCode.config.thresholdDb, 0.2f)
+        assertEquals(10, fromCode.config.controlPoints.size)
+        assertEquals(92f, fromCode.config.controlPoints[0].boostPercent, 0.2f)
+
+        val json = PresetShareCodec.exportJson(original)
+        val fromJson = PresetShareCodec.importFromString(json).getOrThrow()
+        assertEquals(original.name, fromJson.name)
+        assertEquals(original.config.releaseMs, fromJson.config.releaseMs, 0.2f)
+
+        // Malformed inputs must fail cleanly
+        assertTrue(PresetShareCodec.importFromString("CRUSHER1:not-valid-base64!!!").isFailure)
+        assertTrue(PresetShareCodec.importFromString("{\"schemaVersion\":99,\"type\":\"crusher_preset\"}").isFailure)
+        assertTrue(PresetShareCodec.importFromString("{\"schemaVersion\":1,\"type\":\"crusher_preset\",\"name\":\"Bad\",\"controlPoints\":[]}").isFailure)
     }
 }

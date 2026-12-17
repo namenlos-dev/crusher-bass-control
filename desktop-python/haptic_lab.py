@@ -133,6 +133,37 @@ def synthesize_sweep(
     return np.column_stack((wave * left_gain, wave * right_gain))
 
 
+def synthesize_demo_loop(
+    kind: str = "sub_drop",
+    sample_rate: int = SAMPLE_RATE_HZ,
+) -> np.ndarray:
+    """Synthesizes a seamless 2.0 s stereo PCM demo bass loop for the Personal Bass Profile Wizard.
+    Kinds: 'sub_drop' (20-45 Hz), 'punchy_kick' (55-90 Hz), 'warm_mid' (105-165 Hz).
+    """
+    duration_s = 2.0
+    n = int(sample_rate * duration_s)
+    t = np.arange(n, dtype=np.float64) / float(sample_rate)
+    beat_s = 0.5  # 120 BPM (4 beats per 2.0 s loop)
+    beat_t = np.mod(t, beat_s)
+
+    if kind == "punchy_kick":
+        env = np.exp(-beat_t * 10.5)
+        freq = 56.0 + 34.0 * np.exp(-beat_t * 28.0)
+        wave = np.sin(2.0 * math.pi * freq * beat_t) * env * 0.45
+    elif kind == "warm_mid":
+        env = 0.35 + 0.65 * np.exp(-beat_t * 5.0)
+        base = 0.65 * np.sin(2.0 * math.pi * 120.0 * t) + 0.35 * np.sin(2.0 * math.pi * 150.0 * t)
+        wave = base * env * 0.36
+    else:  # sub_drop (20-45 Hz)
+        half_t = np.mod(t, 1.0)
+        env = np.where(half_t < 0.04, half_t / 0.04, np.exp(-(half_t - 0.04) * 2.4))
+        sub = 0.70 * np.sin(2.0 * math.pi * 34.0 * t) + 0.30 * np.sin(2.0 * math.pi * 42.0 * t)
+        wave = sub * env * 0.48
+
+    w32 = wave.astype(np.float32)
+    return np.column_stack((w32, w32))
+
+
 class HapticLabController:
     """Coordinates Smart Priority haptic pulses, calibration sweeps, metronome, timer, and CS2/webhook telemetry."""
 
@@ -156,6 +187,11 @@ class HapticLabController:
         # Timer state
         self._timer_stop = threading.Event()
         self._timer_thread: Optional[threading.Thread] = None
+
+        # Wizard Demo Bass Loop state
+        self._demo_stop = threading.Event()
+        self._demo_thread: Optional[threading.Thread] = None
+        self._demo_kind: Optional[str] = None
 
         # Telemetry HTTP server (CS2 GSI + generic webhook)
         self._httpd: Optional[ThreadingHTTPServer] = None
@@ -363,6 +399,77 @@ class HapticLabController:
             self._timer_thread.join(timeout=0.5)
             self._timer_thread = None
 
+    # --- Seamless Demo Bass Loops (Profile Wizard) ---
+
+    @property
+    def is_demo_loop_running(self) -> bool:
+        return self._demo_thread is not None and self._demo_thread.is_alive()
+
+    def start_demo_loop(self, kind: str = "sub_drop") -> None:
+        self.stop_demo_loop()
+        self._demo_kind = kind
+        self._demo_stop.clear()
+        loop_pcm = synthesize_demo_loop(kind=kind)
+
+        def _loop() -> None:
+            chunk_frames = 2400  # 50 ms chunks for glitch-free stop/switch
+            total = len(loop_pcm)
+            pos = 0
+            try:
+                import sounddevice as sd  # type: ignore
+
+                with sd.OutputStream(samplerate=SAMPLE_RATE_HZ, channels=2, dtype="float32") as stream:
+                    while not self._demo_stop.is_set():
+                        end = pos + chunk_frames
+                        if end <= total:
+                            block = loop_pcm[pos:end]
+                            pos = end % total
+                        else:
+                            part1 = loop_pcm[pos:]
+                            rem = chunk_frames - len(part1)
+                            block = np.vstack((part1, loop_pcm[:rem]))
+                            pos = rem
+                        stream.write(block)
+                return
+            except Exception:
+                pass
+
+            try:
+                import pyaudiowpatch as pyaudio  # type: ignore
+
+                pa = pyaudio.PyAudio()
+                try:
+                    stream = pa.open(format=pyaudio.paFloat32, channels=2, rate=SAMPLE_RATE_HZ, output=True)
+                    try:
+                        while not self._demo_stop.is_set():
+                            end = pos + chunk_frames
+                            if end <= total:
+                                block = loop_pcm[pos:end]
+                                pos = end % total
+                            else:
+                                part1 = loop_pcm[pos:]
+                                rem = chunk_frames - len(part1)
+                                block = np.vstack((part1, loop_pcm[:rem]))
+                                pos = rem
+                            stream.write(block.astype(np.float32).tobytes())
+                    finally:
+                        stream.stop_stream()
+                        stream.close()
+                finally:
+                    pa.terminate()
+            except Exception as exc:
+                logger.warning("Demo loop playback unavailable: %s", exc)
+
+        self._demo_thread = threading.Thread(target=_loop, daemon=True)
+        self._demo_thread.start()
+
+    def stop_demo_loop(self) -> None:
+        self._demo_stop.set()
+        self._demo_kind = None
+        if self._demo_thread is not None:
+            self._demo_thread.join(timeout=0.5)
+            self._demo_thread = None
+
     # --- Game Telemetry HTTP Server (CS2 GSI + Generic Webhook) ---
 
     def start_telemetry_server(self) -> bool:
@@ -455,6 +562,7 @@ class HapticLabController:
         self._last_cs2_bomb = bomb_state
 
     def shutdown(self) -> None:
+        self.stop_demo_loop()
         self.stop_metronome()
         self.stop_timer()
         self.stop_telemetry_server()

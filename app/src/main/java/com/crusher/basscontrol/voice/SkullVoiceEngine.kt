@@ -163,7 +163,8 @@ class SkullVoiceEngine(
     private val onStateChanged: (VoiceControlState) -> Unit,
     private val onWakeWordDetected: () -> Unit,
     private val onCommandWindowTimeout: () -> Unit,
-    private val onCommandRecognized: (VoiceCommand) -> Unit
+    private val onCommandRecognized: (VoiceCommand) -> Unit,
+    private val onCustomTranscript: (String) -> Boolean = { false }
 ) {
     companion object {
         private const val TAG = "SkullVoiceEngine"
@@ -290,7 +291,22 @@ class SkullVoiceEngine(
             if (cmd != null) {
                 triggerCommand(cmd, now)
                 resetRecognizerSafely()
+            } else if (onCustomTranscript(cleaned)) {
+                commandWindowUntilMs = 0L
+                lastShownTranscript = ""
+                badgeHoldUntilMs = now + EXECUTED_BADGE_MS
+                onStateChanged(VoiceControlState.CommandExecuted("Plugin: $cleaned"))
+                resetRecognizerSafely()
             }
+            return
+        }
+
+        // Outside command window: check custom plugin voice phrases (with cooldown)
+        if ((now - lastDirectCommandMs) >= DIRECT_COMMAND_COOLDOWN_MS && onCustomTranscript(text)) {
+            lastDirectCommandMs = now
+            badgeHoldUntilMs = now + EXECUTED_BADGE_MS
+            onStateChanged(VoiceControlState.CommandExecuted("Plugin: $text"))
+            resetRecognizerSafely()
             return
         }
 
