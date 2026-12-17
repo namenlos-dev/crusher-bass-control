@@ -1450,7 +1450,7 @@ class CrusherDesktopWindow(QMainWindow):
         tray.setToolTip("Crusher ANC 2 Companion")
         menu = QMenu(self)
         self.tray_bass_action = QAction("Bass: ON (Pause)", self)
-        self.tray_bass_action.triggered.connect(self._on_toggle_pause)
+        self.tray_bass_action.triggered.connect(self._on_pause_toggle)
         menu.addAction(self.tray_bass_action)
 
         self.tray_presets_menu = menu.addMenu("Switch Preset")
@@ -2316,13 +2316,13 @@ class CrusherDesktopWindow(QMainWindow):
         self._last_auto_context_cat = cat
         if mapped_id == BASS_OFF_PRESET_ID:
             if not self.is_paused:
-                self._on_toggle_pause()
+                self._on_pause_toggle()
             return
         presets = self.storage.list_presets()
         target = next((p for p in presets if p.id == mapped_id), None)
         if target is not None:
             if self.is_paused:
-                self._on_toggle_pause()
+                self._on_pause_toggle()
             self._select_preset(target)
 
     def _on_minimize_to_tray_toggle(self) -> None:
@@ -3205,7 +3205,7 @@ class CrusherDesktopWindow(QMainWindow):
                         win.engine.reset_envelope()
                         win.bt.send_zero_level()
                     else:
-                        win._on_toggle_pause()
+                        win._on_pause_toggle()
                         return
                     win._apply_language()
                     win._update_tray_bass_label()
