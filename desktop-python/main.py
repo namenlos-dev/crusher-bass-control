@@ -502,7 +502,7 @@ class CrusherDesktopWindow(QMainWindow):
         nav_lay.setContentsMargins(4, 3, 4, 3)
         nav_lay.setSpacing(4)
         self.nav_buttons: List[QPushButton] = []
-        for idx, label in enumerate(("Bass Control", "On-Device EQ", "ANC & Headset")):
+        for idx, label in enumerate(("Bass Control", "On-Device EQ", "ANC & Headset", "Extras & Lab")):
             nb = QPushButton(label)
             nb.setObjectName("Chip")
             nb.setProperty("selectedBlue", idx == 0)
@@ -543,27 +543,40 @@ class CrusherDesktopWindow(QMainWindow):
         bento.setContentsMargins(16, 14, 16, 16)
         bento.setSpacing(14)
 
-        # Left Column: Connected Headset + App & Hardware Info
+        # Left Sidebar (Always Visible): Connected Headset + Voice Control + App Settings
         left_col = QVBoxLayout()
         left_col.setSpacing(14)
         left_col.addWidget(self._build_header_card())
+        left_col.addWidget(self._build_voice_card())
         left_col.addWidget(self._build_app_card())
         left_col.addStretch(1)
         left_wrap = QWidget()
         left_wrap.setLayout(left_col)
-        left_wrap.setMinimumWidth(275)
-        left_wrap.setMaximumWidth(305)
+        left_wrap.setMinimumWidth(285)
+        left_wrap.setMaximumWidth(320)
 
-        # Center Column (Hero): Tabbed Studio (0: Bass Control | 1: On-Device EQ | 2: ANC & Headset)
+        # Main Studio Area (Wide 4-Tab Workspace: Bass Control | On-Device EQ | ANC & Headset | Extras & Lab)
         self.center_stack = QStackedWidget()
 
-        # Page 0: Bass Control (Live Spectrum + Mode & Fine-Tuning)
+        # Page 0: Bass Control (Full-width Live Spectrum on top + 2-column Fine-Tuning & Presets below)
         bass_page = QWidget()
         bp_lay = QVBoxLayout(bass_page)
         bp_lay.setContentsMargins(0, 0, 0, 0)
         bp_lay.setSpacing(14)
         bp_lay.addWidget(self._build_spectrum_card())
-        bp_lay.addWidget(self._build_tuning_card())
+        bass_bottom = QHBoxLayout()
+        bass_bottom.setSpacing(14)
+        bass_bottom.addWidget(self._build_tuning_card(), 3)
+        presets_col = QVBoxLayout()
+        presets_col.setSpacing(14)
+        presets_col.addWidget(self._build_presets_card())
+        presets_col.addStretch(1)
+        presets_wrap = QWidget()
+        presets_wrap.setLayout(presets_col)
+        presets_wrap.setMinimumWidth(265)
+        presets_wrap.setMaximumWidth(340)
+        bass_bottom.addWidget(presets_wrap, 2)
+        bp_lay.addLayout(bass_bottom)
         bp_lay.addStretch(1)
         self.center_stack.addWidget(bass_page)
 
@@ -585,23 +598,27 @@ class CrusherDesktopWindow(QMainWindow):
         hsp_lay.addStretch(1)
         self.center_stack.addWidget(hs_page)
 
-        self.center_stack.setMinimumWidth(500)
+        # Page 3: Extras & Lab (Balanced 2-Column Bento Grid: Audio & Safety | Creators & Haptic Lab)
+        extras_page = QWidget()
+        ex_lay = QHBoxLayout(extras_page)
+        ex_lay.setContentsMargins(0, 0, 0, 0)
+        ex_lay.setSpacing(14)
+        ex_left_col = QVBoxLayout()
+        ex_left_col.setSpacing(14)
+        ex_left_col.addWidget(self._build_extras_audio_safety_card())
+        ex_left_col.addStretch(1)
+        ex_right_col = QVBoxLayout()
+        ex_right_col.setSpacing(14)
+        ex_right_col.addWidget(self._build_extras_creators_lab_card())
+        ex_right_col.addStretch(1)
+        ex_lay.addLayout(ex_left_col, 1)
+        ex_lay.addLayout(ex_right_col, 1)
+        self.center_stack.addWidget(extras_page)
 
-        # Right Column: Extras (DSP Bass Boost, 3D Sound) + Voice Control + Bass Presets
-        right_col = QVBoxLayout()
-        right_col.setSpacing(14)
-        right_col.addWidget(self._build_extras_card())
-        right_col.addWidget(self._build_voice_card())
-        right_col.addWidget(self._build_presets_card())
-        right_col.addStretch(1)
-        right_wrap = QWidget()
-        right_wrap.setLayout(right_col)
-        right_wrap.setMinimumWidth(285)
-        right_wrap.setMaximumWidth(330)
+        self.center_stack.setMinimumWidth(620)
 
         bento.addWidget(left_wrap)
         bento.addWidget(self.center_stack, 1)
-        bento.addWidget(right_wrap)
 
         self.setCentralWidget(outer)
 
@@ -1067,17 +1084,17 @@ class CrusherDesktopWindow(QMainWindow):
 
         return card
 
-    def _build_extras_card(self) -> QFrame:
+    def _build_extras_audio_safety_card(self) -> QFrame:
         card = self._card()
         lay = QVBoxLayout(card)
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(12)
 
-        self.extras_title_lbl = QLabel("EXTRAS")
+        self.extras_title_lbl = QLabel("EXTRAS & SAFETY")
         self.extras_title_lbl.setObjectName("SectionTitle")
         lay.addWidget(self.extras_title_lbl)
 
-        # 1. DSP Bass Boost (EVO Companion icon-badge + ToggleSwitch row)
+        # 1. DSP Bass Boost
         dsp_row = QHBoxLayout()
         dsp_row.setSpacing(12)
         dsp_row.addWidget(self._icon_badge("~"), 0, Qt.AlignTop)
@@ -1140,7 +1157,89 @@ class CrusherDesktopWindow(QMainWindow):
 
         lay.addWidget(self._hairline())
 
-        # 4. Haptic Lab: Resonance/L-R Tester, Metronome & Timer, CS2 GSI / Webhook Telemetry
+        # 4. Haptic Protection / Battery Saver
+        prot_row = QHBoxLayout()
+        prot_row.setSpacing(10)
+        prot_text = QVBoxLayout()
+        prot_text.setSpacing(2)
+        self.haptic_prot_title_lbl = QLabel("Haptic Protection / Battery Saver")
+        self.haptic_prot_title_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #F3F4F6; background: transparent;")
+        self.haptic_prot_desc_lbl = QLabel("Soft-limits sustained 20–45 Hz peaks & scales gain on low battery.")
+        self.haptic_prot_desc_lbl.setObjectName("Muted")
+        self.haptic_prot_desc_lbl.setWordWrap(True)
+        prot_text.addWidget(self.haptic_prot_title_lbl)
+        prot_text.addWidget(self.haptic_prot_desc_lbl)
+        prot_row.addLayout(prot_text, 1)
+        self.haptic_prot_btn = ToggleSwitch(self.config.haptic_protection_enabled)
+        self.haptic_prot_btn.toggled.connect(lambda _c: self._on_haptic_protection_toggle())
+        prot_row.addWidget(self.haptic_prot_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(prot_row)
+
+        lay.addWidget(self._hairline())
+
+        # 5. Auto-Profile Switching (Media / App Context)
+        ctx_hdr = QHBoxLayout()
+        ctx_hdr.setSpacing(10)
+        ctx_text = QVBoxLayout()
+        ctx_text.setSpacing(2)
+        self.auto_ctx_title_lbl = QLabel("Auto-Profile (Media Context)")
+        self.auto_ctx_title_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #F3F4F6; background: transparent;")
+        self.auto_ctx_status_lbl = QLabel("Switch preset by Music / Video / Voice")
+        self.auto_ctx_status_lbl.setObjectName("Muted")
+        ctx_text.addWidget(self.auto_ctx_title_lbl)
+        ctx_text.addWidget(self.auto_ctx_status_lbl)
+        ctx_hdr.addLayout(ctx_text, 1)
+        self.auto_ctx_btn = ToggleSwitch(self.config.auto_context_enabled)
+        self.auto_ctx_btn.toggled.connect(lambda _c: self._on_auto_context_toggle())
+        ctx_hdr.addWidget(self.auto_ctx_btn, 0, Qt.AlignVCenter)
+        lay.addLayout(ctx_hdr)
+
+        self.ctx_combos: Dict[str, QComboBox] = {}
+        self.ctx_map_widget = QWidget()
+        ctx_grid = QGridLayout(self.ctx_map_widget)
+        ctx_grid.setContentsMargins(0, 2, 0, 2)
+        ctx_grid.setSpacing(6)
+        for r_i, cat in enumerate(MediaContextCategory):
+            lbl = QLabel(cat.value)
+            lbl.setObjectName("Muted")
+            cb = QComboBox()
+            cb.currentIndexChanged.connect(lambda _i, k=cat.name: self._on_context_map_changed(k))
+            ctx_grid.addWidget(lbl, r_i, 0)
+            ctx_grid.addWidget(cb, r_i, 1)
+            self.ctx_combos[cat.name] = cb
+        lay.addWidget(self.ctx_map_widget)
+
+        return card
+
+    def _build_extras_creators_lab_card(self) -> QFrame:
+        card = self._card()
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
+
+        # 1. Creators: User-Profile EQ Wizard & Visual Block Plugin Builder
+        creators_title = QLabel("CREATORS & AUTOMATION")
+        creators_title.setObjectName("SectionTitle")
+        lay.addWidget(creators_title)
+
+        self.wizard_title_lbl = QLabel("Sound Check / Profile Wizard")
+        self.wizard_title_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #F3F4F6; background: transparent;")
+        lay.addWidget(self.wizard_title_lbl)
+        creators_row = QHBoxLayout()
+        creators_row.setSpacing(8)
+        self.wizard_btn = QPushButton("Sound Check / Profile Wizard")
+        self.wizard_btn.setObjectName("PrimaryBtn")
+        self.wizard_btn.clicked.connect(self._on_open_profile_wizard)
+        self.plugin_builder_btn = QPushButton("Visual Block Plugin Builder")
+        self.plugin_builder_btn.setObjectName("Chip")
+        self.plugin_builder_btn.clicked.connect(self._on_open_plugin_builder)
+        creators_row.addWidget(self.wizard_btn, 1)
+        creators_row.addWidget(self.plugin_builder_btn, 1)
+        lay.addLayout(creators_row)
+
+        lay.addWidget(self._hairline())
+
+        # 2. Haptic Lab: Resonance/L-R Tester, Metronome & Timer, CS2 GSI / Webhook Telemetry
         hl_title = QLabel("HAPTIC LAB")
         hl_title.setObjectName("SectionTitle")
         lay.addWidget(hl_title)
@@ -1281,71 +1380,6 @@ class CrusherDesktopWindow(QMainWindow):
         copy_cfg_btn.setObjectName("Chip")
         copy_cfg_btn.clicked.connect(self._on_copy_cs2_cfg)
         lay.addWidget(copy_cfg_btn)
-
-        lay.addWidget(self._hairline())
-
-        # 5. Haptic Protection / Battery Saver
-        prot_row = QHBoxLayout()
-        prot_row.setSpacing(10)
-        prot_text = QVBoxLayout()
-        prot_text.setSpacing(2)
-        self.haptic_prot_title_lbl = QLabel("Haptic Protection / Battery Saver")
-        self.haptic_prot_title_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #F3F4F6; background: transparent;")
-        self.haptic_prot_desc_lbl = QLabel("Soft-limits sustained 20–45 Hz peaks & scales gain on low battery.")
-        self.haptic_prot_desc_lbl.setObjectName("Muted")
-        self.haptic_prot_desc_lbl.setWordWrap(True)
-        prot_text.addWidget(self.haptic_prot_title_lbl)
-        prot_text.addWidget(self.haptic_prot_desc_lbl)
-        prot_row.addLayout(prot_text, 1)
-        self.haptic_prot_btn = ToggleSwitch(self.config.haptic_protection_enabled)
-        self.haptic_prot_btn.toggled.connect(lambda _c: self._on_haptic_protection_toggle())
-        prot_row.addWidget(self.haptic_prot_btn, 0, Qt.AlignVCenter)
-        lay.addLayout(prot_row)
-
-        lay.addWidget(self._hairline())
-
-        # 6. Auto-Profile Switching (Media / App Context)
-        ctx_hdr = QHBoxLayout()
-        ctx_hdr.setSpacing(10)
-        ctx_text = QVBoxLayout()
-        ctx_text.setSpacing(2)
-        self.auto_ctx_title_lbl = QLabel("Auto-Profile (Media Context)")
-        self.auto_ctx_title_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #F3F4F6; background: transparent;")
-        self.auto_ctx_status_lbl = QLabel("Switch preset by Music / Video / Voice")
-        self.auto_ctx_status_lbl.setObjectName("Muted")
-        ctx_text.addWidget(self.auto_ctx_title_lbl)
-        ctx_text.addWidget(self.auto_ctx_status_lbl)
-        ctx_hdr.addLayout(ctx_text, 1)
-        self.auto_ctx_btn = ToggleSwitch(self.config.auto_context_enabled)
-        self.auto_ctx_btn.toggled.connect(lambda _c: self._on_auto_context_toggle())
-        ctx_hdr.addWidget(self.auto_ctx_btn, 0, Qt.AlignVCenter)
-        lay.addLayout(ctx_hdr)
-
-        self.ctx_combos: Dict[str, QComboBox] = {}
-        self.ctx_map_widget = QWidget()
-        ctx_grid = QGridLayout(self.ctx_map_widget)
-        ctx_grid.setContentsMargins(0, 2, 0, 2)
-        ctx_grid.setSpacing(6)
-        for r_i, cat in enumerate(MediaContextCategory):
-            lbl = QLabel(cat.value)
-            lbl.setObjectName("Muted")
-            cb = QComboBox()
-            cb.currentIndexChanged.connect(lambda _i, k=cat.name: self._on_context_map_changed(k))
-            ctx_grid.addWidget(lbl, r_i, 0)
-            ctx_grid.addWidget(cb, r_i, 1)
-            self.ctx_combos[cat.name] = cb
-        lay.addWidget(self.ctx_map_widget)
-
-        lay.addWidget(self._hairline())
-
-        # 7. User-Profile EQ Creator (Personal Bass Profile Wizard) — exclusively in Extras
-        self.wizard_title_lbl = QLabel("Sound Check / Profile Wizard")
-        self.wizard_title_lbl.setStyleSheet("font-weight: 600; font-size: 12px; color: #F3F4F6; background: transparent;")
-        lay.addWidget(self.wizard_title_lbl)
-        self.wizard_btn = QPushButton("Sound Check / Profile Wizard")
-        self.wizard_btn.setObjectName("PrimaryBtn")
-        self.wizard_btn.clicked.connect(self._on_open_profile_wizard)
-        lay.addWidget(self.wizard_btn)
 
         return card
 
@@ -1793,11 +1827,6 @@ class CrusherDesktopWindow(QMainWindow):
         io_row.addWidget(self.export_preset_btn, 1)
         io_row.addWidget(self.import_preset_btn, 1)
         lay.addLayout(io_row)
-
-        self.plugin_builder_btn = QPushButton("Visual Block Plugin Builder")
-        self.plugin_builder_btn.setObjectName("Chip")
-        self.plugin_builder_btn.clicked.connect(self._on_open_plugin_builder)
-        lay.addWidget(self.plugin_builder_btn)
 
         self.presets_grid = QGridLayout()
         self.presets_grid.setSpacing(6)
