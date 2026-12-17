@@ -4,19 +4,27 @@ from __future__ import annotations
 
 from typing import Callable, List, Optional
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (
-    QDialog,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QProgressBar,
-    QPushButton,
-    QSlider,
-    QVBoxLayout,
-    QWidget,
-)
+try:
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtWidgets import (
+        QDialog,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QLineEdit,
+        QProgressBar,
+        QPushButton,
+        QSlider,
+        QVBoxLayout,
+        QWidget,
+    )
+    from spectrum_widget import SpectrumCurveCanvas, ToggleSwitch
+except ImportError:  # Headless CI / unit-test environments without PySide6
+    Qt = QTimer = None  # type: ignore[assignment]
+    QDialog = object  # type: ignore[assignment,misc]
+    QFrame = QHBoxLayout = QLabel = QLineEdit = QProgressBar = None  # type: ignore[assignment]
+    QPushButton = QSlider = QVBoxLayout = QWidget = None  # type: ignore[assignment]
+    SpectrumCurveCanvas = ToggleSwitch = None  # type: ignore[assignment]
 
 from haptic_lab import HapticLabController
 from models import (
@@ -26,7 +34,6 @@ from models import (
     FrequencyControlPoint,
     ThresholdMode,
 )
-from spectrum_widget import SpectrumCurveCanvas, ToggleSwitch
 
 
 def build_wizard_config(
