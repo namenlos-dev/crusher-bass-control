@@ -1,12 +1,15 @@
 """Visual Block Plugin Builder dialog for Desktop (PySide6).
 
-Features:
+Fixes & Features:
 - Strict Companion Obsidian/Aluminum dark design system (zero emojis).
-- True Qt Drag-and-Drop (QDrag/QMimeData) for reordering blocks and dragging any
-  arbitrary block into or out of nested IF / ELSE branches, plus palette drag-and-drop.
-- Cursor-safe text editing (never rebuilds widgets while typing).
-- System Info variable chips ({time}, {date}, {device_battery}, {foreground_app}, etc.)
-  for TTS, Notifications, and IF / ELSE conditions.
+- Deferred canvas rebuilds via QTimer.singleShot(0, ...) so Qt never destroys a
+  QComboBox, QPushButton, or QDrag source/target synchronously inside its own signal/dropEvent.
+- Safe non-throwing persistence with live inline validation feedback (clearing a voice
+  phrase or switching trigger types while editing never throws in a Qt slot).
+- True Qt Drag-and-Drop (QDrag/QMimeData with drag pixmap, generous drop slots,
+  full IF/ELSE branch drop containers, accurate same-list index adjustment, and
+  ancestor-drop recursion guard) plus one-click Up/Down reorder buttons.
+- Compact 2x4 grid for System Info variable chips ({time}, {date}, {device_battery}, ...).
 """
 
 from __future__ import annotations
@@ -16,8 +19,8 @@ import json
 import uuid
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QMimeData, QPoint, Qt
-from PySide6.QtGui import QDrag
+from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer
+from PySide6.QtGui import QColor, QDrag, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -50,6 +53,7 @@ from models import (
     export_plugin_json,
     export_plugin_share_code,
     import_plugin_from_string,
+    validate_plugin_rule,
 )
 from plugin_engine import AVAILABLE_PLUGIN_VARIABLES
 
@@ -78,7 +82,6 @@ CONDITION_ITEMS = [
     ("TIME_BETWEEN", "Time Between (HH:mm)"),
 ]
 
-# Strict Companion Palette (Obsidian / Brushed Platinum / Champagne Gold / Emerald)
 BLOCK_PALETTE = [
     ("IF_ELSE", "IF / ELSE", "#9CA3AF"),
     ("WAIT_DELAY", "WAIT (MS)", "#9CA3AF"),
@@ -120,12 +123,45 @@ def _default_block(btype: str, presets: List[BassPreset]) -> PluginBlock:
     )
 
 
+def _render_drag_badge(text: str, accent_hex: str) -> QPixmap:
+    pix = QPixmap(180, 28)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setBrush(QColor("#1C1E23"))
+    p.setPen(QColor(accent_hex))
+    p.drawRoundedRect(1, 1, 178, 26, 7, 7)
+    p.setPen(QColor("#F3F4F6"))
+    p.setFont(QFont("Segoe UI", 9, QFont.Bold))
+    p.drawText(10, 18, text[:22])
+    p.end()
+    return pix
+
+
 def _contains_block_id(blk: PluginBlock, target_id: str) -> bool:
     if blk.id == target_id:
         return True
     return any(_contains_block_id(c, target_id) for c in blk.then_blocks) or any(
         _contains_block_id(c, target_id) for c in blk.else_blocks
     )
+
+
+def _find_block_location(
+    blocks: List[PluginBlock],
+    target_id: str,
+    parent_id: Optional[str] = None,
+    branch: str = "ROOT",
+) -> Optional[Tuple[Optional[str], str, int]]:
+    for idx, b in enumerate(blocks):
+        if b.id == target_id:
+            return (parent_id, branch, idx)
+        loc = _find_block_location(b.then_blocks, target_id, b.id, "THEN")
+        if loc is not None:
+            return loc
+        loc = _find_block_location(b.else_blocks, target_id, b.id, "ELSE")
+        if loc is not None:
+            return loc
+    return None
 
 
 def _extract_block_by_id(blocks: List[PluginBlock], target_id: str) -> Tuple[Optional[PluginBlock], List[PluginBlock]]:
@@ -171,7 +207,7 @@ def _insert_block_at(
 
 
 class _DropZoneWidget(QFrame):
-    """Visual snap slot that accepts dragged blocks from the canvas or palette."""
+    """Generous snap slot that accepts dragged blocks from the canvas or palette."""
 
     def __init__(
         self,
@@ -179,19 +215,36 @@ class _DropZoneWidget(QFrame):
         branch: str,
         index: int,
         on_drop_payload: Callable[[dict, Optional[str], str, int], None],
+        empty_placeholder: bool = False,
     ) -> None:
         super().__init__()
         self._parent_id = parent_id
         self._branch = branch
         self._index = index
         self._on_drop_payload = on_drop_payload
+        self._empty_placeholder = empty_placeholder
         self.setAcceptDrops(True)
-        self.setFixedHeight(10)
+        self.setFixedHeight(26 if empty_placeholder else 14)
+
+        if empty_placeholder:
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(6, 0, 6, 0)
+            lbl = QLabel("Drop any block here")
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setStyleSheet("color: #606572; font-size: 10.5px; border: none; background: transparent;")
+            lay.addWidget(lbl)
+
         self._set_active(False)
 
     def _set_active(self, active: bool) -> None:
         if active:
-            self.setStyleSheet("QFrame { background-color: #D4A359; border-radius: 3px; }")
+            self.setStyleSheet(
+                "QFrame { background-color: rgba(212, 163, 89, 0.35); border: 1.5px solid #D4A359; border-radius: 5px; }"
+            )
+        elif self._empty_placeholder:
+            self.setStyleSheet(
+                "QFrame { background-color: #0E1014; border: 1px dashed #252830; border-radius: 6px; }"
+            )
         else:
             self.setStyleSheet("QFrame { background-color: transparent; border: none; }")
 
@@ -213,24 +266,84 @@ class _DropZoneWidget(QFrame):
         try:
             raw = bytes(event.mimeData().data(MIME_CRUSHER_BLOCK)).decode("utf-8")
             payload = json.loads(raw)
-            self._on_drop_payload(payload, self._parent_id, self._branch, self._index)
+            # Accept first, then defer tree mutation & UI rebuild outside dropEvent C++ stack
             event.acceptProposedAction()
+            QTimer.singleShot(
+                0,
+                lambda p=payload, pid=self._parent_id, br=self._branch, idx=self._index: self._on_drop_payload(
+                    p, pid, br, idx
+                ),
+            )
+        except Exception:
+            event.ignore()
+
+
+class _BranchDropFrame(QFrame):
+    """IF/ELSE branch container that also accepts drops anywhere on its border/header."""
+
+    def __init__(
+        self,
+        parent_id: str,
+        branch: str,
+        on_drop_payload: Callable[[dict, Optional[str], str, int], None],
+    ) -> None:
+        super().__init__()
+        self._parent_id = parent_id
+        self._branch = branch
+        self._on_drop_payload = on_drop_payload
+        self.setAcceptDrops(True)
+        self._set_highlight(False)
+
+    def _set_highlight(self, active: bool) -> None:
+        if active:
+            self.setStyleSheet(
+                "QFrame { background-color: #111319; border: 1.5px solid #D4A359; border-radius: 7px; }"
+            )
+        else:
+            self.setStyleSheet(
+                "QFrame { background-color: #0A0B0D; border: 1px dashed #2E333E; border-radius: 7px; }"
+            )
+
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasFormat(MIME_CRUSHER_BLOCK):
+            self._set_highlight(True)
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._set_highlight(False)
+
+    def dropEvent(self, event) -> None:
+        self._set_highlight(False)
+        if not event.mimeData().hasFormat(MIME_CRUSHER_BLOCK):
+            event.ignore()
+            return
+        try:
+            raw = bytes(event.mimeData().data(MIME_CRUSHER_BLOCK)).decode("utf-8")
+            payload = json.loads(raw)
+            event.acceptProposedAction()
+            QTimer.singleShot(
+                0,
+                lambda p=payload, pid=self._parent_id, br=self._branch: self._on_drop_payload(p, pid, br, 999),
+            )
         except Exception:
             event.ignore()
 
 
 class _DragHandleLabel(QLabel):
-    """Drag handle on a block card that initiates a real QDrag operation."""
+    """Drag handle on a block card that initiates a safe QDrag operation with a visual badge."""
 
-    def __init__(self, block_id: str, label_text: str) -> None:
+    def __init__(self, block_id: str, label_text: str, accent_hex: str) -> None:
         super().__init__("::")
         self._block_id = block_id
         self._label_text = label_text
+        self._accent_hex = accent_hex
         self._press_pos: Optional[QPoint] = None
         self.setCursor(Qt.OpenHandCursor)
         self.setToolTip("Drag to reorder or move into/out of IF/ELSE branches")
         self.setStyleSheet(
-            "color: #8B909C; font-family: Consolas; font-weight: 700; padding: 0 4px; border: none;"
+            "color: #8B909C; font-family: Consolas; font-weight: 700; padding: 2px 6px; border: none;"
         )
 
     def mousePressEvent(self, event) -> None:
@@ -238,15 +351,25 @@ class _DragHandleLabel(QLabel):
             self._press_pos = event.position().toPoint()
         super().mousePressEvent(event)
 
+    def mouseReleaseEvent(self, event) -> None:
+        self._press_pos = None
+        super().mouseReleaseEvent(event)
+
     def mouseMoveEvent(self, event) -> None:
-        if self._press_pos is not None and (event.position().toPoint() - self._press_pos).manhattanLength() >= 6:
+        if (
+            self._press_pos is not None
+            and (event.buttons() & Qt.LeftButton)
+            and (event.position().toPoint() - self._press_pos).manhattanLength() >= 6
+        ):
+            self._press_pos = None
             drag = QDrag(self)
             mime = QMimeData()
             payload = json.dumps({"kind": "move", "block_id": self._block_id}).encode("utf-8")
             mime.setData(MIME_CRUSHER_BLOCK, payload)
             drag.setMimeData(mime)
+            drag.setPixmap(_render_drag_badge(self._label_text, self._accent_hex))
             drag.exec(Qt.MoveAction)
-            self._press_pos = None
+            return
         super().mouseMoveEvent(event)
 
 
@@ -256,11 +379,13 @@ class _PaletteBlockButton(QPushButton):
     def __init__(self, btype: str, label: str, color: str, on_click: Callable[[str], None]) -> None:
         super().__init__(f"+ {label}")
         self._btype = btype
+        self._label = label
+        self._color = color
         self._press_pos: Optional[QPoint] = None
         self._dragged = False
         self.setStyleSheet(
             f"background-color: #141518; color: {color}; "
-            f"border: 1px solid #252830; border-radius: 8px; font-weight: 600; padding: 5px;"
+            f"border: 1px solid #252830; border-radius: 8px; font-weight: 600; padding: 6px;"
         )
         self.clicked.connect(self._handle_click)
         self._on_click = on_click
@@ -276,21 +401,31 @@ class _PaletteBlockButton(QPushButton):
             self._dragged = False
         super().mousePressEvent(event)
 
+    def mouseReleaseEvent(self, event) -> None:
+        self._press_pos = None
+        super().mouseReleaseEvent(event)
+
     def mouseMoveEvent(self, event) -> None:
-        if self._press_pos is not None and (event.position().toPoint() - self._press_pos).manhattanLength() >= 8:
+        if (
+            self._press_pos is not None
+            and (event.buttons() & Qt.LeftButton)
+            and (event.position().toPoint() - self._press_pos).manhattanLength() >= 8
+        ):
+            self._press_pos = None
             self._dragged = True
             drag = QDrag(self)
             mime = QMimeData()
             payload = json.dumps({"kind": "new", "block_type": self._btype}).encode("utf-8")
             mime.setData(MIME_CRUSHER_BLOCK, payload)
             drag.setMimeData(mime)
+            drag.setPixmap(_render_drag_badge(self._label, self._color))
             drag.exec(Qt.CopyAction)
-            self._press_pos = None
+            return
         super().mouseMoveEvent(event)
 
 
 class PluginBuilderDialog(QDialog):
-    """Snap-together visual block editor with true drag-and-drop & arbitrary nested IF/ELSE."""
+    """Snap-together visual block editor with safe Qt lifecycle, DnD, & arbitrary nested IF/ELSE."""
 
     def __init__(
         self,
@@ -308,9 +443,10 @@ class PluginBuilderDialog(QDialog):
         self._on_save_plugins = on_save_plugins
         self._on_test_run = on_test_run
         self._selected_idx: int = 0 if self._plugins else -1
+        self._rebuild_pending: bool = False
 
         self.setWindowTitle(strings.get("plugin_builder_title", "Visual Block Plugin Builder"))
-        self.resize(1000, 700)
+        self.resize(1020, 720)
         self.setStyleSheet(
             """
             QDialog { background-color: #0A0B0D; color: #F3F4F6; }
@@ -318,6 +454,10 @@ class PluginBuilderDialog(QDialog):
             QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QTextEdit {
                 background-color: #141518; color: #F3F4F6;
                 border: 1px solid #252830; border-radius: 7px; padding: 4px 7px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #141518; color: #F3F4F6;
+                selection-background-color: #252830; border: 1px solid #252830;
             }
             QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: #D4A359; }
             QPushButton {
@@ -346,7 +486,7 @@ class PluginBuilderDialog(QDialog):
         left.addWidget(lbl_rules)
 
         self.rule_list = QListWidget()
-        self.rule_list.setFixedWidth(240)
+        self.rule_list.setFixedWidth(245)
         self.rule_list.currentRowChanged.connect(self._on_rule_selected)
         left.addWidget(self.rule_list, 1)
 
@@ -380,7 +520,7 @@ class PluginBuilderDialog(QDialog):
 
         root.addLayout(left)
 
-        # RIGHT PANE: Visual Block Canvas + Draggable Block Palette
+        # RIGHT PANE: Visual Block Canvas + Status + Draggable Block Palette
         right = QVBoxLayout()
         right.setSpacing(8)
 
@@ -397,6 +537,11 @@ class PluginBuilderDialog(QDialog):
         top_bar.addWidget(self.chk_enabled)
         top_bar.addWidget(self.btn_test)
         right.addLayout(top_bar)
+
+        self.status_lbl = QLabel("")
+        self.status_lbl.setStyleSheet("color: #D4A359; font-size: 11px;")
+        self.status_lbl.hide()
+        right.addWidget(self.status_lbl)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -427,7 +572,37 @@ class PluginBuilderDialog(QDialog):
         self._rebuild_canvas()
 
     def _persist(self) -> None:
-        self._on_save_plugins([copy.deepcopy(r) for r in self._plugins])
+        """Persists all valid rules safely without ever raising an uncaught exception in a Qt slot."""
+        valid_rules: List[PluginRule] = []
+        warning_msg = ""
+        for r in self._plugins:
+            try:
+                valid_rules.append(validate_plugin_rule(copy.deepcopy(r)))
+            except Exception as exc:
+                if r is self._current_rule():
+                    warning_msg = f"Draft not saved yet: {exc}"
+        if warning_msg:
+            self.status_lbl.setText(warning_msg)
+            self.status_lbl.show()
+        else:
+            self.status_lbl.hide()
+        try:
+            self._on_save_plugins(valid_rules)
+        except Exception as exc:
+            self.status_lbl.setText(f"Save warning: {exc}")
+            self.status_lbl.show()
+
+    def _schedule_rebuild(self) -> None:
+        """Defers canvas reconstruction to the next event-loop tick so active Qt widgets aren't destroyed mid-signal."""
+        if self._rebuild_pending:
+            return
+        self._rebuild_pending = True
+        QTimer.singleShot(0, self._run_scheduled_rebuild)
+
+    def _run_scheduled_rebuild(self) -> None:
+        self._rebuild_pending = False
+        self._refresh_rule_list()
+        self._rebuild_canvas()
 
     def _current_rule(self) -> Optional[PluginRule]:
         if 0 <= self._selected_idx < len(self._plugins):
@@ -447,7 +622,7 @@ class PluginBuilderDialog(QDialog):
 
     def _on_rule_selected(self, row: int) -> None:
         self._selected_idx = row
-        self._rebuild_canvas()
+        self._schedule_rebuild()
 
     def _create_rule(self) -> None:
         p1 = self._presets[0].name if self._presets else "Club Punch"
@@ -464,8 +639,7 @@ class PluginBuilderDialog(QDialog):
         self._plugins.append(rule)
         self._selected_idx = len(self._plugins) - 1
         self._persist()
-        self._refresh_rule_list()
-        self._rebuild_canvas()
+        self._schedule_rebuild()
 
     def _duplicate_rule(self) -> None:
         r = self._current_rule()
@@ -477,8 +651,7 @@ class PluginBuilderDialog(QDialog):
         self._plugins.append(dup)
         self._selected_idx = len(self._plugins) - 1
         self._persist()
-        self._refresh_rule_list()
-        self._rebuild_canvas()
+        self._schedule_rebuild()
 
     def _delete_rule(self) -> None:
         if not (0 <= self._selected_idx < len(self._plugins)):
@@ -486,20 +659,18 @@ class PluginBuilderDialog(QDialog):
         self._plugins.pop(self._selected_idx)
         self._selected_idx = min(self._selected_idx, len(self._plugins) - 1)
         self._persist()
-        self._refresh_rule_list()
-        self._rebuild_canvas()
+        self._schedule_rebuild()
 
     def _on_name_edited(self, text: str) -> None:
         r = self._current_rule()
         if not r:
             return
-        r.name = text[:64] or "Automation"
+        r.name = text[:64]
         self._persist()
-        # Update item text in place (never rebuild list/canvas while typing -> zero cursor jump)
         item = self.rule_list.item(self._selected_idx)
         if item is not None:
             prefix = "ON " if r.enabled else "OFF"
-            item.setText(f"[{prefix}]  {r.name}  ({len(r.blocks)})")
+            item.setText(f"[{prefix}]  {r.name or 'Untitled'}  ({len(r.blocks)})")
 
     def _on_enabled_toggled(self, checked: bool) -> None:
         r = self._current_rule()
@@ -510,12 +681,19 @@ class PluginBuilderDialog(QDialog):
         item = self.rule_list.item(self._selected_idx)
         if item is not None:
             prefix = "ON " if r.enabled else "OFF"
-            item.setText(f"[{prefix}]  {r.name}  ({len(r.blocks)})")
+            item.setText(f"[{prefix}]  {r.name or 'Untitled'}  ({len(r.blocks)})")
 
     def _test_current_rule(self) -> None:
         r = self._current_rule()
-        if r:
-            self._on_test_run(copy.deepcopy(r))
+        if not r:
+            return
+        try:
+            validated = validate_plugin_rule(copy.deepcopy(r))
+            self.status_lbl.hide()
+            self._on_test_run(validated)
+        except Exception as exc:
+            self.status_lbl.setText(f"Cannot test rule: {exc}")
+            self.status_lbl.show()
 
     def _snap_block_to_root(self, btype: str) -> None:
         r = self._current_rule()
@@ -526,8 +704,7 @@ class PluginBuilderDialog(QDialog):
                 return
         r.blocks.append(_default_block(btype, self._presets))
         self._persist()
-        self._refresh_rule_list()
-        self._rebuild_canvas()
+        self._schedule_rebuild()
 
     def _handle_drop_payload(
         self,
@@ -546,23 +723,28 @@ class PluginBuilderDialog(QDialog):
             r.blocks = _insert_block_at(r.blocks, parent_id, branch, index, blk)
         elif kind == "move":
             bid = str(payload.get("block_id", ""))
+            old_loc = _find_block_location(r.blocks, bid)
             extracted, remaining = _extract_block_by_id(r.blocks, bid)
             if extracted is None:
                 return
             if parent_id is not None and _contains_block_id(extracted, parent_id):
                 return  # Prevent dropping an IF/ELSE container inside itself
-            r.blocks = _insert_block_at(remaining, parent_id, branch, index, extracted)
+            adj_index = index
+            if old_loc is not None and old_loc[0] == parent_id and old_loc[1] == branch and old_loc[2] < index:
+                adj_index = max(0, index - 1)
+            r.blocks = _insert_block_at(remaining, parent_id, branch, adj_index, extracted)
         else:
             return
         self._persist()
-        self._refresh_rule_list()
-        self._rebuild_canvas()
+        self._schedule_rebuild()
 
     def _rebuild_canvas(self) -> None:
+        v_scroll = self.scroll.verticalScrollBar().value()
         while self.canvas_layout.count():
             item = self.canvas_layout.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.setParent(None)
                 w.deleteLater()
 
         r = self._current_rule()
@@ -602,10 +784,13 @@ class PluginBuilderDialog(QDialog):
         idx = max(0, next((i for i, (c, _) in enumerate(TRIGGER_ITEMS) if c == r.trigger.kind), 0))
         cmb_trig.setCurrentIndex(idx)
 
-        def _on_trig_changed(i: int) -> None:
-            r.trigger.kind = cmb_trig.itemData(i)
+        def _on_trig_changed(i: int, box: QComboBox = cmb_trig, rule: PluginRule = r) -> None:
+            new_kind = str(box.itemData(i))
+            rule.trigger.kind = new_kind
+            if new_kind == "VOICE_PHRASE" and not rule.trigger.phrase.strip():
+                rule.trigger.phrase = "my command"
             self._persist()
-            self._rebuild_canvas()
+            self._schedule_rebuild()
 
         cmb_trig.currentIndexChanged.connect(_on_trig_changed)
         trig_row.addWidget(cmb_trig)
@@ -613,14 +798,14 @@ class PluginBuilderDialog(QDialog):
         if r.trigger.kind == "VOICE_PHRASE":
             edit_phrase = QLineEdit(r.trigger.phrase)
             edit_phrase.setPlaceholderText("Spoken phrase (e.g. 'party mode')")
-            edit_phrase.textEdited.connect(lambda t: self._set_trigger_phrase(r, t))
+            edit_phrase.textEdited.connect(lambda t, rule=r: self._set_trigger_phrase(rule, t))
             trig_row.addWidget(edit_phrase, 1)
         elif r.trigger.kind == "BATTERY_BELOW":
             sp_bat = QSpinBox()
             sp_bat.setRange(1, 99)
             sp_bat.setSuffix("%")
             sp_bat.setValue(r.trigger.threshold_percent)
-            sp_bat.valueChanged.connect(lambda v: self._set_trigger_battery(r, v))
+            sp_bat.valueChanged.connect(lambda v, rule=r: self._set_trigger_battery(rule, v))
             trig_row.addWidget(QLabel("below"))
             trig_row.addWidget(sp_bat)
         hat_lay.addLayout(trig_row)
@@ -628,6 +813,7 @@ class PluginBuilderDialog(QDialog):
 
         # 2. DRAGGABLE & NESTABLE BLOCK STACK
         self._render_block_list(self.canvas_layout, r.blocks, parent_id=None, branch="ROOT", depth=0)
+        QTimer.singleShot(0, lambda pos=v_scroll: self.scroll.verticalScrollBar().setValue(pos))
 
     def _set_trigger_phrase(self, r: PluginRule, text: str) -> None:
         r.trigger.phrase = text[:64]
@@ -645,6 +831,12 @@ class PluginBuilderDialog(QDialog):
         branch: str,
         depth: int,
     ) -> None:
+        if not blocks:
+            parent_layout.addWidget(
+                _DropZoneWidget(parent_id, branch, 0, self._handle_drop_payload, empty_placeholder=True)
+            )
+            return
+
         parent_layout.addWidget(_DropZoneWidget(parent_id, branch, 0, self._handle_drop_payload))
 
         for idx, blk in enumerate(blocks):
@@ -659,14 +851,25 @@ class PluginBuilderDialog(QDialog):
             lay.setSpacing(6)
 
             hdr = QHBoxLayout()
-            hdr.addWidget(_DragHandleLabel(blk.id, BLOCK_LABELS.get(blk.type, blk.type)))
+            hdr.addWidget(_DragHandleLabel(blk.id, BLOCK_LABELS.get(blk.type, blk.type), color))
             lbl = QLabel(BLOCK_LABELS.get(blk.type, blk.type))
             lbl.setStyleSheet(f"color: {color}; font-weight: 700; letter-spacing: 0.5px; border: none;")
             hdr.addWidget(lbl)
             hdr.addStretch(1)
 
+            if idx > 0:
+                b_up = QPushButton("Up")
+                b_up.setStyleSheet("padding: 2px 6px; font-size: 10.5px;")
+                b_up.clicked.connect(lambda _=False, lst=blocks, i=idx: self._swap_block(lst, i, i - 1))
+                hdr.addWidget(b_up)
+            if idx < len(blocks) - 1:
+                b_dn = QPushButton("Down")
+                b_dn.setStyleSheet("padding: 2px 6px; font-size: 10.5px;")
+                b_dn.clicked.connect(lambda _=False, lst=blocks, i=idx: self._swap_block(lst, i, i + 1))
+                hdr.addWidget(b_dn)
+
             b_rm = QPushButton("Remove")
-            b_rm.setStyleSheet("color: #F87171; padding: 2px 8px; font-size: 11px;")
+            b_rm.setStyleSheet("color: #F87171; padding: 2px 8px; font-size: 10.5px;")
             b_rm.clicked.connect(lambda _=False, lst=blocks, bid=blk.id: self._remove_block(lst, bid))
             hdr.addWidget(b_rm)
             lay.addLayout(hdr)
@@ -675,19 +878,24 @@ class PluginBuilderDialog(QDialog):
             parent_layout.addWidget(card)
             parent_layout.addWidget(_DropZoneWidget(parent_id, branch, idx + 1, self._handle_drop_payload))
 
+    def _swap_block(self, lst: List[PluginBlock], i: int, j: int) -> None:
+        if 0 <= i < len(lst) and 0 <= j < len(lst):
+            lst[i], lst[j] = lst[j], lst[i]
+            self._persist()
+            self._schedule_rebuild()
+
     def _remove_block(self, lst: List[PluginBlock], block_id: str) -> None:
         for i, b in enumerate(lst):
             if b.id == block_id:
                 lst.pop(i)
                 break
         self._persist()
-        self._refresh_rule_list()
-        self._rebuild_canvas()
+        self._schedule_rebuild()
 
     def _add_variable_chips(self, parent_lay: QVBoxLayout, target_edit: QLineEdit) -> None:
-        vrow = QHBoxLayout()
-        vrow.setSpacing(4)
-        for tok in AVAILABLE_PLUGIN_VARIABLES:
+        grid = QGridLayout()
+        grid.setSpacing(4)
+        for i, tok in enumerate(AVAILABLE_PLUGIN_VARIABLES):
             btn = QPushButton(tok)
             btn.setStyleSheet(
                 "background-color: #0A0B0D; color: #D4A359; border: 1px solid #252830; "
@@ -699,9 +907,8 @@ class PluginBuilderDialog(QDialog):
                 ed.textEdited.emit(ed.text())
 
             btn.clicked.connect(_insert)
-            vrow.addWidget(btn)
-        vrow.addStretch(1)
-        parent_lay.addLayout(vrow)
+            grid.addWidget(btn, i // 4, i % 4)
+        parent_lay.addLayout(grid)
 
     def _build_block_controls(self, lay: QVBoxLayout, blk: PluginBlock, depth: int) -> None:
         row = QHBoxLayout()
@@ -810,7 +1017,7 @@ class PluginBuilderDialog(QDialog):
             def _on_ck(i: int, b: PluginBlock = blk, box: QComboBox = cmb) -> None:
                 b.condition_kind = str(box.itemData(i))
                 self._persist()
-                self._rebuild_canvas()
+                self._schedule_rebuild()
 
             cmb.currentIndexChanged.connect(_on_ck)
             row.addWidget(cmb)
@@ -848,13 +1055,10 @@ class PluginBuilderDialog(QDialog):
 
         if btype == "IF_ELSE" and depth < PLUGIN_MAX_DEPTH:
             for branch_key, branch_label, branch_list in (
-                ("THEN", "IF BODY (THEN) — Drop any block here", blk.then_blocks),
-                ("ELSE", "ELSE BODY — Drop any block here", blk.else_blocks),
+                ("THEN", "IF BODY (THEN)", blk.then_blocks),
+                ("ELSE", "ELSE BODY", blk.else_blocks),
             ):
-                box = QFrame()
-                box.setStyleSheet(
-                    "QFrame { background-color: #0A0B0D; border: 1px dashed #2E333E; border-radius: 7px; }"
-                )
+                box = _BranchDropFrame(blk.id, branch_key, self._handle_drop_payload)
                 bl = QVBoxLayout(box)
                 bl.setContentsMargins(8, 6, 8, 6)
                 bl.setSpacing(2)
@@ -972,5 +1176,4 @@ class PluginBuilderDialog(QDialog):
             self._plugins.append(imported)
             self._selected_idx = len(self._plugins) - 1
             self._persist()
-            self._refresh_rule_list()
-            self._rebuild_canvas()
+            self._schedule_rebuild()
