@@ -8,7 +8,7 @@ on:
 
 jobs:
   android:
-    name: Android Unit Tests & Debug Build
+    name: Android Unit Tests & Release APK Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,11 +22,21 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Ensure gradlew is executable
+        run: chmod +x ./gradlew
+
       - name: Run Android unit tests
         run: ./gradlew :app:testDebugUnitTest
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug
+      - name: Build Release APK from source
+        run: ./gradlew :app:assembleRelease
+
+      - name: Upload Release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrusherBassControl-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
 
   python-desktop:
     name: Python Desktop Unit Tests
