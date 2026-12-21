@@ -3380,19 +3380,55 @@ class CrusherDesktopWindow(QMainWindow):
 
 
 def main() -> None:
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+
     start_minimized_arg = "--minimized" in sys.argv
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLESHEET)
+
+    # Single-instance guard: prevents duplicate tray/window processes from fighting over RFCOMM Ch. 9 (WinError 10048)
+    instance_key = "CrusherBassControlDesktopSingleInstance"
+    probe = QLocalSocket()
+    probe.connectToServer(instance_key)
+    if probe.waitForConnected(250):
+        if not start_minimized_arg:
+            probe.write(b"SHOW")
+            probe.flush()
+            probe.waitForBytesWritten(250)
+        probe.disconnectFromServer()
+        sys.exit(0)
+
+    QLocalServer.removeServer(instance_key)
+    ipc_server = QLocalServer()
+    ipc_server.listen(instance_key)
+
     win = CrusherDesktopWindow()
     app.setWindowIcon(win.app_icon)
-    if start_minimized_arg or win.config.start_minimized:
+
+    def _on_ipc_connection() -> None:
+        conn = ipc_server.nextPendingConnection()
+        if conn is None:
+            return
+        if conn.waitForReadyRead(200):
+            msg = bytes(conn.readAll()).decode("utf-8", errors="ignore").strip().upper()
+            if msg == "SHOW":
+                win._show_from_tray()
+        conn.disconnectFromServer()
+        conn.deleteLater()
+
+    ipc_server.newConnection.connect(_on_ipc_connection)
+
+    if start_minimized_arg:
         if win.tray_icon is not None and win.tray_icon.isVisible():
             win.hide()
         else:
             win.showMinimized()
     else:
         win.show()
-    sys.exit(app.exec())
+    try:
+        sys.exit(app.exec())
+    finally:
+        ipc_server.close()
 
 
 if __name__ == "__main__":

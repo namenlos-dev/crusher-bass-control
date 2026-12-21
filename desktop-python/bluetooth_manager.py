@@ -531,16 +531,39 @@ class _MacOSIOBluetoothSocket:
 
 
 def _open_rfcomm_channel(mac_address: str, channel_id: int, timeout_s: float = 6.0):
-    """Opens a Classic Bluetooth RFCOMM channel on Windows, Linux, or macOS."""
+    """Opens a Classic Bluetooth RFCOMM channel on Windows, Linux, or macOS.
+
+    Explicitly closes leaked sockets on error and retries once on Windows WSAEADDRINUSE (10048)
+    in case a recently closed RFCOMM handle is still tearing down in the OS Bluetooth stack.
+    """
     if sys.platform == "darwin":
         return _MacOSIOBluetoothSocket(mac_address, channel_id, connect_timeout_s=timeout_s)
     if not hasattr(socket, "AF_BLUETOOTH"):
         raise RuntimeError("Python-Build ohne AF_BLUETOOTH-Unterstützung")
-    sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
-    sock.settimeout(timeout_s)
-    sock.connect((mac_address, channel_id))
-    sock.settimeout(0.5)
-    return sock
+
+    last_exc: Optional[Exception] = None
+    for attempt in range(2):
+        sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+        try:
+            sock.settimeout(timeout_s)
+            sock.connect((mac_address, channel_id))
+            sock.settimeout(0.5)
+            return sock
+        except OSError as exc:
+            last_exc = exc
+            try:
+                sock.close()
+            except Exception:
+                pass
+            winerr = getattr(exc, "winerror", None)
+            if winerr == 10048 and attempt == 0:
+                logger.info("RFCOMM Ch.%d busy (WinError 10048), retrying after teardown pause…", channel_id)
+                time.sleep(0.8)
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise OSError("Bluetooth RFCOMM connect failed")
 
 
 def discover_paired_crusher_devices() -> List[PairedBluetoothDevice]:
@@ -696,7 +719,13 @@ class CrusherBluetoothManager:
             except Exception as exc:
                 logger.error("Bluetooth RFCOMM connect failed: %s", exc)
                 self._close_sockets()
-                self._emit_state("error", f"Verbindung fehlgeschlagen: {exc}")
+                if getattr(exc, "winerror", None) == 10048:
+                    self._emit_state(
+                        "error",
+                        "Bluetooth Ch. 9 belegt (WinError 10048) — bitte Handy-App/Skull-iQ schließen oder Headset kurz aus- & einschalten",
+                    )
+                else:
+                    self._emit_state("error", f"Verbindung fehlgeschlagen: {exc}")
                 return False
 
     def enqueue_level(self, level: int, force: bool = False) -> None:
