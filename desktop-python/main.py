@@ -3412,7 +3412,7 @@ def main() -> None:
         if conn.waitForReadyRead(200):
             msg = bytes(conn.readAll()).decode("utf-8", errors="ignore").strip().upper()
             if msg == "SHOW":
-                win._show_from_tray()
+                win._restore_from_tray()
         conn.disconnectFromServer()
         conn.deleteLater()
 
