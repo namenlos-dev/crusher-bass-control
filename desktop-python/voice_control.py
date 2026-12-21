@@ -363,3 +363,44 @@ class SkullVoiceEngine:
         self._rec = None
         self._model = None
         self._window_until_s = 0.0
+
+
+class SystemMicVoiceCapture:
+    """16 kHz Mono 16-bit PCM microphone fallback via sounddevice when RFCOMM Ch. 11 is unavailable."""
+
+    def __init__(self, on_pcm_16k: Callable[[bytes], None]) -> None:
+        self._on_pcm_16k = on_pcm_16k
+        self._stream = None
+
+    def start(self) -> bool:
+        self.stop()
+        try:
+            import sounddevice as sd  # type: ignore
+
+            def _cb(indata, frames, time_info, status) -> None:
+                if indata:
+                    self._on_pcm_16k(bytes(indata))
+
+            self._stream = sd.RawInputStream(
+                samplerate=16_000,
+                blocksize=1600,  # 100 ms chunks at 16 kHz
+                channels=1,
+                dtype="int16",
+                callback=_cb,
+            )
+            self._stream.start()
+            logger.info("SystemMicVoiceCapture started (16 kHz Mono PCM fallback)")
+            return True
+        except Exception as exc:
+            logger.warning("SystemMicVoiceCapture failed: %s", exc)
+            self.stop()
+            return False
+
+    def stop(self) -> None:
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None

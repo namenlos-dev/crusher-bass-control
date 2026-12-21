@@ -89,7 +89,13 @@ from spectrum_widget import (
     ToggleSwitch,
 )
 from system_media import DesktopTtsSpeaker, SystemMediaController, play_wake_ding
-from voice_control import OpusFrameDecoder, SkullVoiceEngine, VoiceCommand, VoskModelManager
+from voice_control import (
+    OpusFrameDecoder,
+    SkullVoiceEngine,
+    SystemMicVoiceCapture,
+    VoiceCommand,
+    VoskModelManager,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -426,6 +432,9 @@ class CrusherDesktopWindow(QMainWindow):
         self.vosk_manager = VoskModelManager()
         self.opus_decoder: Optional[OpusFrameDecoder] = None
         self.voice_engine: Optional[SkullVoiceEngine] = None
+        self.mic_voice_capture: Optional[SystemMicVoiceCapture] = None
+        self._voice_boot_lock = threading.Lock()
+        self._voice_generation = 0
         self.plugins: List[PluginRule] = self.storage.list_plugins()
         self._last_battery_for_plugins: Optional[int] = None
         self.plugin_runtime = self._create_plugin_runtime()
@@ -455,6 +464,8 @@ class CrusherDesktopWindow(QMainWindow):
         self._auto_connect_timer.timeout.connect(self._try_auto_connect)
         self._auto_connect_timer.start(12000)
         QTimer.singleShot(1200, self._try_auto_connect)
+        if self.voice_enabled and self.vosk_manager.is_ready():
+            QTimer.singleShot(2500, self._start_voice_pipeline)
 
         # Poll headset battery every 60 seconds while connected
         self._battery_timer = QTimer(self)
@@ -1746,7 +1757,7 @@ class CrusherDesktopWindow(QMainWindow):
         left.addWidget(self.voice_status_lbl)
         hdr.addLayout(left, 1)
 
-        self.voice_toggle_btn = ToggleSwitch(False)
+        self.voice_toggle_btn = ToggleSwitch(self.voice_enabled)
         self.voice_toggle_btn.toggled.connect(lambda _c: self._on_voice_toggle())
         hdr.addWidget(self.voice_toggle_btn, 0, Qt.AlignVCenter)
         lay.addLayout(hdr)
@@ -2550,50 +2561,110 @@ class CrusherDesktopWindow(QMainWindow):
         self.voice_enabled = True
         self.storage.save_voice_control_enabled(True)
         self.voice_toggle_btn.setChecked(True)
-        if not self.bt.is_connected:
-            self.voice_status_lbl.setText(s["voice_waiting_bt"])
-            return
+        self._voice_generation += 1
+        gen = self._voice_generation
+        self.voice_status_lbl.setText(s.get("voice_starting", "Starte Sprachsteuerung…"))
 
         def _boot():
-            dec = OpusFrameDecoder()
-            if not dec.start():
-                self.signals.voice_status.emit("error", "Opus-Decoder fehlt (pip install av)")
-                return
-            eng = SkullVoiceEngine(
-                on_status=lambda k, m: self.signals.voice_status.emit(k, m),
-                on_wake_word=self._on_voice_wake_word,
-                on_timeout=lambda: self.media.resume_if_paused_for_wake_word(),
-                on_command=lambda c: self.signals.voice_command.emit(c),
-                on_custom_transcript=self._on_plugin_voice_transcript,
-            )
-            if not eng.start(self.vosk_manager.model_dir):
-                dec.release()
-                return
-            self.opus_decoder = dec
-            self.voice_engine = eng
+            with self._voice_boot_lock:
+                if gen != self._voice_generation or not self.voice_enabled:
+                    return
 
-            def _on_opus(frame: bytes):
-                pcm = dec.decode_frame(frame)
-                if pcm:
-                    eng.accept_pcm_16k(pcm)
+                # Tear down any previous capture cleanly
+                self.bt.stop_voice_stream()
+                if self.mic_voice_capture:
+                    self.mic_voice_capture.stop()
+                    self.mic_voice_capture = None
+                if self.voice_engine:
+                    self.voice_engine.release()
+                    self.voice_engine = None
+                if self.opus_decoder:
+                    self.opus_decoder.release()
+                    self.opus_decoder = None
 
-            ok = self.bt.start_voice_stream(
-                on_opus_frame=_on_opus,
-                on_closed=lambda reason: self.signals.voice_status.emit(
-                    "disabled", f"Channel 11 beendet ({reason})" if reason else "Deaktiviert"
-                ),
-            )
-            if not ok:
-                self.signals.voice_status.emit("error", "Channel 11 konnte nicht geöffnet werden")
+                eng = SkullVoiceEngine(
+                    on_status=lambda k, m: self.signals.voice_status.emit(k, m),
+                    on_wake_word=self._on_voice_wake_word,
+                    on_timeout=lambda: self.media.resume_if_paused_for_wake_word(),
+                    on_command=lambda c: self.signals.voice_command.emit(c),
+                    on_custom_transcript=self._on_plugin_voice_transcript,
+                )
+                if not eng.start(self.vosk_manager.model_dir):
+                    return
+                self.voice_engine = eng
+
+                # 1. Try Headset RFCOMM Channel 11 Opus stream if connected
+                ch11_ok = False
+                received_frames = [0]
+                if self.bt.is_connected:
+                    dec = OpusFrameDecoder()
+                    if dec.start():
+                        self.opus_decoder = dec
+
+                        def _on_opus(frame: bytes):
+                            received_frames[0] += 1
+                            pcm = dec.decode_frame(frame)
+                            if pcm and self.voice_engine is eng:
+                                eng.accept_pcm_16k(pcm)
+
+                        def _on_ch11_closed(reason: Optional[str]):
+                            if gen != self._voice_generation or not self.voice_enabled:
+                                return
+                            # Auto-fallback to system microphone if Channel 11 drops
+                            if self.mic_voice_capture is None:
+                                mic = SystemMicVoiceCapture(lambda pcm: eng.accept_pcm_16k(pcm) if self.voice_engine is eng else None)
+                                if mic.start():
+                                    self.mic_voice_capture = mic
+                                    self.signals.voice_status.emit("listening_wake", "Aktiv (PC-Mikrofon) • Sage „Computer“ oder Direktbefehl")
+                                    return
+                            self.signals.voice_status.emit(
+                                "disabled", f"Channel 11 beendet ({reason})" if reason else "Deaktiviert"
+                            )
+
+                        ch11_ok = self.bt.start_voice_stream(
+                            on_opus_frame=_on_opus,
+                            on_closed=_on_ch11_closed,
+                        )
+                        if ch11_ok:
+                            # Wait up to 2.5s to verify Opus frames actually arrive on Windows BT
+                            for _ in range(25):
+                                if received_frames[0] > 0 or gen != self._voice_generation or not self.voice_enabled:
+                                    break
+                                time.sleep(0.1)
+                            if received_frames[0] == 0 and gen == self._voice_generation and self.voice_enabled:
+                                logger.info("RFCOMM Ch. 11 opened but delivered 0 Opus frames; falling back to system mic")
+                                self.bt.stop_voice_stream()
+                                ch11_ok = False
+
+                # 2. Automatic System/Headset Microphone fallback (works even if Windows BT blocks Ch. 11)
+                if not ch11_ok and gen == self._voice_generation and self.voice_enabled:
+                    mic = SystemMicVoiceCapture(
+                        lambda pcm: eng.accept_pcm_16k(pcm) if self.voice_engine is eng else None
+                    )
+                    if mic.start():
+                        self.mic_voice_capture = mic
+                        self.signals.voice_status.emit(
+                            "listening_wake",
+                            "Aktiv (Mikrofon) • Sage „Computer“ oder Direktbefehl",
+                        )
+                    else:
+                        self.signals.voice_status.emit(
+                            "error",
+                            "Weder Channel 11 noch Mikrofon verfügbar",
+                        )
 
         threading.Thread(target=_boot, daemon=True).start()
 
     def _stop_voice_pipeline(self) -> None:
         s = get_strings(self.config.language)
         self.voice_enabled = False
+        self._voice_generation += 1
         self.storage.save_voice_control_enabled(False)
         self.voice_toggle_btn.setChecked(False)
         self.bt.stop_voice_stream()
+        if self.mic_voice_capture:
+            self.mic_voice_capture.stop()
+            self.mic_voice_capture = None
         if self.voice_engine:
             self.voice_engine.release()
             self.voice_engine = None

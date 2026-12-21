@@ -767,8 +767,8 @@ class CrusherBluetoothManager:
             self._voice_sock = vsock
             self._voice_stop_event.clear()
 
-            self.send_raw_sync("AT.UIVOICE=enable\r\n")
-            self.send_raw_sync("AT.UIVOICE=start,spp\r\n")
+            self.send_raw_sync("AT.UIVOICE=enable\r\n", timeout_s=2.5)
+            self.send_raw_sync("AT.UIVOICE=start,spp\r\n", timeout_s=2.5)
 
             self._voice_thread = threading.Thread(
                 target=self._voice_reader_loop,
