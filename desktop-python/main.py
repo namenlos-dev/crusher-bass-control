@@ -2756,6 +2756,7 @@ class CrusherDesktopWindow(QMainWindow):
             self.headset_hint_lbl.hide()
             self.headset_body.show()
             self._refresh_headset_controls()
+            self.audio.request_rebind()
             if self.voice_enabled:
                 self._start_voice_pipeline()
             for rule in self.plugin_runtime.match_event_rules(self.plugins, "ON_CONNECT"):
@@ -3045,6 +3046,9 @@ class CrusherDesktopWindow(QMainWindow):
                     self.tts.speak(nxt.name.split(" (")[0])
 
     def _on_audio_error(self, msg: str) -> None:
+        if not msg:
+            self.audio_err_label.hide()
+            return
         self.audio_err_label.setText(msg)
         self.audio_err_label.show()
 
