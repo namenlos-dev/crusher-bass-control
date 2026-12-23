@@ -191,7 +191,9 @@ class CrusherForegroundService : Service() {
                 controller.setPausedState(nowPaused)
                 if (nowPaused) {
                     controller.boostEngine.resetEnvelope()
-                    controller.bluetoothManager.sendZeroLevel()
+                    controller.bluetoothManager.setCrusherEnabled(false)
+                } else {
+                    controller.bluetoothManager.setCrusherEnabled(true)
                 }
                 updateNotification()
             }
@@ -402,7 +404,7 @@ class CrusherForegroundService : Service() {
         if (mappedId == BASS_OFF_PRESET_ID) {
             controller.setPausedState(true)
             controller.boostEngine.resetEnvelope()
-            controller.bluetoothManager.sendZeroLevel()
+            controller.bluetoothManager.setCrusherEnabled(false)
             updateNotification()
             return
         }
@@ -569,7 +571,9 @@ class CrusherForegroundService : Service() {
                 controller.setPausedState(nowPaused)
                 if (nowPaused) {
                     controller.boostEngine.resetEnvelope()
-                    controller.bluetoothManager.sendZeroLevel()
+                    controller.bluetoothManager.setCrusherEnabled(false)
+                } else {
+                    controller.bluetoothManager.setCrusherEnabled(true)
                 }
                 updateNotification()
             }
@@ -687,19 +691,22 @@ class CrusherForegroundService : Service() {
             onBassPause = {
                 controller.setPausedState(true)
                 controller.boostEngine.resetEnvelope()
-                controller.bluetoothManager.sendZeroLevel()
+                controller.bluetoothManager.setCrusherEnabled(false)
                 updateNotification()
             },
             onBassResume = {
                 controller.setPausedState(false)
+                controller.bluetoothManager.setCrusherEnabled(true)
                 updateNotification()
             },
             onBassFullAuto = {
                 controller.setPausedState(false)
+                controller.bluetoothManager.setCrusherEnabled(true)
                 controller.applyVoiceBassMode(BassControlMode.FULL_AUTO)
             },
             onSelectAutoProfile = { profile ->
                 controller.setPausedState(false)
+                controller.bluetoothManager.setCrusherEnabled(true)
                 controller.applyVoiceBassMode(BassControlMode.FULL_AUTO, profile)
             }
         )

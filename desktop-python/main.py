@@ -743,11 +743,21 @@ class CrusherDesktopWindow(QMainWindow):
         self.connect_btn.setObjectName("PrimaryOrange")
         self.connect_btn.clicked.connect(self._on_connect_toggle)
         btn_row.addWidget(self.connect_btn, 1)
-
-        self.pause_btn = QPushButton("Pausieren")
-        self.pause_btn.clicked.connect(self._on_pause_toggle)
-        btn_row.addWidget(self.pause_btn, 1)
         lay.addLayout(btn_row)
+
+        # Bass Control master toggle (truly powers Crusher motor OFF via AT.CRUSHER=off when disabled)
+        bc_box = QFrame()
+        bc_box.setObjectName("InnerBox")
+        bc_row = QHBoxLayout(bc_box)
+        bc_row.setContentsMargins(12, 8, 12, 8)
+        bc_row.setSpacing(8)
+        self.bass_control_lbl = QLabel("Bass Control")
+        self.bass_control_lbl.setStyleSheet("font-weight: 600; font-size: 12.5px; color: #F3F4F6; background: transparent;")
+        bc_row.addWidget(self.bass_control_lbl, 1)
+        self.bass_control_toggle = ToggleSwitch(not self.is_paused)
+        self.bass_control_toggle.toggled.connect(lambda checked: self._set_bass_control_enabled(checked))
+        bc_row.addWidget(self.bass_control_toggle, 0, Qt.AlignVCenter)
+        lay.addWidget(bc_box)
 
         self.audio_err_label = QLabel("")
         self.audio_err_label.setStyleSheet("color: #BFA16A; background: transparent; font-size: 11px;")
@@ -1868,7 +1878,7 @@ class CrusherDesktopWindow(QMainWindow):
             self.connect_btn.setText(s["btn_disconnect"])
         self.mac_input.setPlaceholderText(s["mac_placeholder"])
         self.scan_btn.setText(s["btn_scan"])
-        self.pause_btn.setText(s["btn_resume"] if self.is_paused else s["btn_pause"])
+        self.bass_control_toggle.setChecked(not self.is_paused)
         self.spectrum_title_lbl.setText(s["spectrum_title"])
         self.edit_boost_btn.setText(s["btn_boost"])
         self.edit_thr_btn.setText(s["btn_threshold"])
@@ -1992,15 +2002,19 @@ class CrusherDesktopWindow(QMainWindow):
             self.storage.save_last_mac(mac)
         threading.Thread(target=self.bt.connect, args=(mac or None,), daemon=True).start()
 
-    def _on_pause_toggle(self) -> None:
-        s = get_strings(self.config.language)
-        self.is_paused = not self.is_paused
+    def _set_bass_control_enabled(self, enabled: bool) -> None:
+        self.is_paused = not bool(enabled)
+        self.bass_control_toggle.setChecked(not self.is_paused)
         if self.is_paused:
             self.engine.reset_envelope()
-            self.bt.send_zero_level()
-            self.pause_btn.setText(s["btn_resume"])
+            self.bt.set_crusher_enabled(False)
         else:
-            self.pause_btn.setText(s["btn_pause"])
+            self.bt.set_crusher_enabled(True)
+        if hasattr(self, "tray_bass_action"):
+            self.tray_bass_action.setText("Bass Control: Off" if self.is_paused else "Bass Control: On")
+
+    def _on_pause_toggle(self) -> None:
+        self._set_bass_control_enabled(self.is_paused)
 
     def _toggle_eq_sliders(self) -> None:
         s = get_strings(self.config.language)
@@ -3303,16 +3317,11 @@ class CrusherDesktopWindow(QMainWindow):
                 def _run() -> None:
                     act = action.upper()
                     if act == "ON":
-                        win.is_paused = False
+                        win._set_bass_control_enabled(True)
                     elif act == "OFF":
-                        win.is_paused = True
-                        win.engine.reset_envelope()
-                        win.bt.send_zero_level()
+                        win._set_bass_control_enabled(False)
                     else:
                         win._on_pause_toggle()
-                        return
-                    win._apply_language()
-                    win._update_tray_bass_label()
 
                 QTimer.singleShot(0, _run)
 

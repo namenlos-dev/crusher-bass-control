@@ -1424,22 +1424,39 @@ private fun HeaderCard(
                     Text(strings.btnDisconnect, color = CrusherColors.AccentOrange)
                 }
 
-                Button(
-                    onClick = onTogglePause,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isPaused) CrusherColors.AccentBlue else CrusherColors.SurfaceElevated,
-                        contentColor = if (isPaused) Color.Black else CrusherColors.TextPrimary
-                    )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CrusherColors.SurfaceElevated)
+                        .border(
+                            1.dp,
+                            if (!isPaused) CrusherColors.ConnectedGreenBorder else CrusherColors.Border,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .clickable { onTogglePause() }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                    Text(
+                        text = strings.tileBassControl,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (!isPaused) CrusherColors.TextPrimary else CrusherColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (isPaused) strings.btnResume else strings.btnPause)
+                    Switch(
+                        checked = !isPaused,
+                        onCheckedChange = { onTogglePause() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = CrusherColors.ConnectedGreen,
+                            uncheckedThumbColor = CrusherColors.TextMuted,
+                            uncheckedTrackColor = CrusherColors.Background
+                        )
+                    )
                 }
             }
         }

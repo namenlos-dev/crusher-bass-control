@@ -458,7 +458,7 @@ class CrusherBluetoothManager(
     }
 
     /**
-     * Immediately queues AT.CRUSHER=level,0\r\n (used for pause / mute / shutdown).
+     * Immediately queues AT.CRUSHER=level,0\r\n (used for brief wake-word silence).
      */
     fun sendZeroLevel() {
         if (_connectionState.value !is BluetoothConnectionState.Connected) {
@@ -469,6 +469,28 @@ class CrusherBluetoothManager(
         lastSentLevelAtomic.set(0)
         headsetLevelBaseline = 0
         _lastSentLevel.value = 0
+    }
+
+    /**
+     * Fully powers the Crusher haptic motor OFF (AT.CRUSHER=off) or ON (AT.CRUSHER=on)
+     * so disabling Bass Control truly turns Crusher bass completely off (not 5% idle rumble).
+     */
+    fun setCrusherEnabled(enabled: Boolean) {
+        if (_connectionState.value !is BluetoothConnectionState.Connected) {
+            if (!enabled) _lastSentLevel.value = 0
+            return
+        }
+        suppressWheelEventsUntilMs = System.currentTimeMillis() + 500L
+        if (enabled) {
+            rawCommandChannel.trySend(QueuedCommand.Raw(CrusherProtocol.cmdEnableCrusher()))
+            lastSentLevelAtomic.set(-1)
+        } else {
+            rawCommandChannel.trySend(QueuedCommand.Raw(CrusherProtocol.cmdZeroLevel()))
+            rawCommandChannel.trySend(QueuedCommand.Raw(CrusherProtocol.cmdDisableCrusher()))
+            lastSentLevelAtomic.set(0)
+            headsetLevelBaseline = 0
+            _lastSentLevel.value = 0
+        }
     }
 
     private suspend fun sendRawCommandAndAwait(payload: String): String? {

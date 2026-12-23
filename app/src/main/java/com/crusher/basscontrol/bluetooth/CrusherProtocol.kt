@@ -37,6 +37,7 @@ object CrusherProtocol {
     const val ACK_TOKEN: String = "OK"
 
     fun cmdEnableCrusher(): String = "AT.CRUSHER=on$CRLF"
+    fun cmdDisableCrusher(): String = "AT.CRUSHER=off$CRLF"
     fun cmdQueryCrusher(): String = "AT.CRUSHER?$CRLF"
     fun cmdQueryDevInfo(): String = "AT.DEVINFO?$CRLF"
     fun cmdSetLevel(level: Int): String = "AT.CRUSHER=level,${level.coerceIn(0, 100)}$CRLF"

@@ -746,6 +746,24 @@ class CrusherBluetoothManager:
         if self.on_level_sent:
             self.on_level_sent(0)
 
+    def set_crusher_enabled(self, enabled: bool) -> None:
+        """Fully disables (AT.CRUSHER=off) or re-enables (AT.CRUSHER=on) the Crusher haptic motor."""
+        if not self.is_connected:
+            if not enabled and self.on_level_sent:
+                self.on_level_sent(0)
+            return
+        self._suppress_wheel_until_s = time.monotonic() + 0.5
+        if enabled:
+            self._raw_queue.put(("AT.CRUSHER=on\r\n", None, []))
+            self._last_sent_level = -1
+        else:
+            self._raw_queue.put(("AT.CRUSHER=level,0\r\n", None, []))
+            self._raw_queue.put(("AT.CRUSHER=off\r\n", None, []))
+            self._last_sent_level = 0
+            self._headset_level_baseline = 0
+            if self.on_level_sent:
+                self.on_level_sent(0)
+
     def send_raw_sync(self, payload: str, timeout_s: float = 0.4) -> str:
         done = threading.Event()
         result_holder: List[str] = []
